@@ -1,6 +1,7 @@
 // 添付の口。
 //
 //	POST   /v1/cases/{number}/attachments        添付を足す
+//	GET    /v1/cases/{number}/attachments/{id}   実体を返す（報告した本人と operate だけ）
 //	DELETE /v1/cases/{number}/attachments/{id}   実体を消す。**行は残る**
 //
 // **添付は台帳へ送る**（設計文書 §3）。アプリが置き場へ直接置く形にしない。
@@ -71,8 +72,30 @@ type Files interface {
 	Remove(ctx context.Context, ref string) error
 }
 
-// errAttachmentGone は、添付の行はあるが実体がもう無い（消した・期限・置き場に無い）。
-const errAttachmentGone respond.Code = "attachment_gone"
+const (
+	// errAttachmentGone は、添付の行はあるが実体がもう無い（消した・期限・置き場に無い）。
+	errAttachmentGone respond.Code = "attachment_gone"
+
+	// errAttachmentMismatch は、置き場から読んだものが、受け取ったときの sha256 と合わない。
+	// **すり替わった中身を返さない。**
+	errAttachmentMismatch respond.Code = "attachment_mismatch"
+
+	// errAttachmentBusy は、添付を返している数が上限に当たっている。
+	errAttachmentBusy respond.Code = "attachment_busy"
+)
+
+// maxConcurrentAttachmentGets は、添付を同時に返す数の上限。
+//
+// 1 件ぶんを丸ごとメモリに置く（sha256 を確かめてから返すため）ので、
+// 同時の数を絞って、置く量の上限を「1 件の上限 × この数」に収める。
+const maxConcurrentAttachmentGets = 4
+
+// servedExt は、その場で開く種類ごとに、ファイル名に許す拡張子。先頭が付け直すときの形。
+var servedExt = map[string][]string{
+	"image/png":  {".png"},
+	"image/jpeg": {".jpg", ".jpeg"},
+	"image/webp": {".webp"},
+}
 
 // handleAttachments は /v1/cases/{number}/attachments... を振り分ける。
 func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request, number, id string) {
@@ -334,6 +357,16 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
+	// 同時に返す数を絞る。待たせずに断る（待たせると、遅い読み手が列を塞ぐ）。
+	select {
+	case s.attachGets <- struct{}{}:
+		defer func() { <-s.attachGets }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		respond.Error(w, http.StatusServiceUnavailable, errAttachmentBusy)
+		return
+	}
+
 	data, err := s.files.Get(r.Context(), a.Ref, s.cfg.Attachments.MaxFileBytes)
 	switch {
 	case errors.Is(err, blobs.ErrNotFound):
@@ -344,6 +377,17 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
 		return
 	}
+	// 受け取ったときの sha256 と比べる。置き場の中身が替わっていたら返さない。
+	if sum := sha256.Sum256(data); a.SHA256 == "" || hex.EncodeToString(sum[:]) != a.SHA256 {
+		s.logger.Print(
+			oplog.Str("app", app.Name),
+			oplog.Str("op", "attach_get"),
+			oplog.Str("number", number),
+			oplog.Str("error", string(errAttachmentMismatch)),
+		)
+		respond.Error(w, http.StatusBadGateway, errAttachmentMismatch)
+		return
+	}
 
 	contentType, disposition := "application/octet-stream", "attachment"
 	if browserImageTypes[a.Mime] && http.DetectContentType(data) == a.Mime {
@@ -351,14 +395,16 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 	}
 	h := w.Header()
 	h.Set("Content-Type", contentType)
-	cd := mime.FormatMediaType(disposition, map[string]string{"filename": a.Filename})
+	cd := mime.FormatMediaType(disposition, map[string]string{"filename": servedFilename(a.Filename, contentType)})
 	if cd == "" {
 		cd = disposition // 名前が使えない文字を含むときは、名前を付けない
 	}
 	h.Set("Content-Disposition", cd)
 	h.Set("Content-Length", strconv.Itoa(len(data)))
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox")
+	// よそのサイトの <img> から読ませない（見えるかどうか・大きさを探られない）。
+	h.Set("Cross-Origin-Resource-Policy", "same-origin")
 	h.Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
@@ -455,8 +501,9 @@ func partMime(v string) string {
 
 // safeFilename は置き場と台帳に置ける形へ整える。
 //
-// **道の区切りと制御文字を落とす。**送られてきた名前をそのまま置き場の
-// 名前にすると、`../` を含む名前で格納フォルダの外を指せる。
+// **道の区切りと制御文字・書式文字を落とす。**送られてきた名前をそのまま置き場の
+// 名前にすると、`../` を含む名前で格納フォルダの外を指せる。書式文字（右から左への
+// 切り替えなど）は、拡張子を偽って見せられる。
 func safeFilename(v string) string {
 	v = strings.ReplaceAll(v, "\\", "/")
 	v = filepath.Base(v)
@@ -464,7 +511,7 @@ func safeFilename(v string) string {
 		return ""
 	}
 	v = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r == 0x7f || unicode.Is(unicode.Cf, r) || (r >= 0x80 && r < 0xa0) {
 			return -1
 		}
 		return r
@@ -474,6 +521,30 @@ func safeFilename(v string) string {
 		v = string([]rune(v)[:maxFileRunes])
 	}
 	return v
+}
+
+// servedFilename は、返すときに付けるファイル名。
+//
+// **拡張子を、返す種類に合わせる。**中身は画像なのに `.html` の名前で保存されると、
+// 開いたときに画面として動く。画像として返すなら画像の拡張子、保存させるなら `.bin`。
+// 前に受け取った名前にも効くよう、ここでも safeFilename を通す。
+func servedFilename(name, contentType string) string {
+	name = safeFilename(name)
+	exts, ok := servedExt[contentType]
+	if !ok {
+		exts = []string{".bin"}
+	}
+	ext := strings.ToLower(filepath.Ext(name))
+	for _, e := range exts {
+		if ext == e {
+			return name
+		}
+	}
+	stem := strings.TrimSuffix(name, filepath.Ext(name))
+	if stem == "" {
+		stem = "attachment"
+	}
+	return stem + exts[0]
 }
 
 // blobName は置き場に付ける名前。

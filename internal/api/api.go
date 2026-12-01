@@ -144,6 +144,9 @@ type Server struct {
 	notifier Notifier
 	logger   *oplog.Logger
 	now      func() time.Time
+
+	// attachGets は、添付を返している数（maxConcurrentAttachmentGets まで）。
+	attachGets chan struct{}
 }
 
 // New は口を作る。
@@ -154,7 +157,10 @@ func New(cfg *Config, ledger Ledger, files Files, logger *oplog.Logger) *Server 
 	if logger == nil {
 		logger = oplog.Wrap(nil)
 	}
-	return &Server{cfg: cfg, ledger: ledger, files: files, logger: logger, now: time.Now}
+	return &Server{
+		cfg: cfg, ledger: ledger, files: files, logger: logger, now: time.Now,
+		attachGets: make(chan struct{}, maxConcurrentAttachmentGets),
+	}
 }
 
 // SetNotifier は知らせを送る口を付ける。付けなければ知らせは送らない。

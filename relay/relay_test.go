@@ -189,6 +189,7 @@ func TestAttachmentResponseHeaders(t *testing.T) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Content-Disposition", "inline; filename=a.png")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
 		w.Header().Set("Set-Cookie", "ledger=secret")
 		_, _ = io.WriteString(w, "png-bytes")
 	}
@@ -204,12 +205,13 @@ func TestAttachmentResponseHeaders(t *testing.T) {
 		t.Errorf("送った道が違う: %s", got)
 	}
 	for k, want := range map[string]string{
-		"Content-Type":            "image/png",
-		"Content-Disposition":     "inline; filename=a.png",
-		"Content-Security-Policy": "default-src 'none'; sandbox",
-		"Cache-Control":           "no-store",
-		"X-Content-Type-Options":  "nosniff",
-		"Set-Cookie":              "",
+		"Content-Type":                 "image/png",
+		"Content-Disposition":          "inline; filename=a.png",
+		"Content-Security-Policy":      "default-src 'none'; sandbox",
+		"Cross-Origin-Resource-Policy": "same-origin",
+		"Cache-Control":                "no-store",
+		"X-Content-Type-Options":       "nosniff",
+		"Set-Cookie":                   "",
 	} {
 		if v := w.Header().Get(k); v != want {
 			t.Errorf("%s が違う: %q（%q のはず）", k, v, want)

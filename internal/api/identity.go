@@ -79,13 +79,14 @@ type caller struct {
 // 1 つの合言葉が複数の顧客を持つ中継の口では、合言葉の範囲のままだと、
 // 顧客 A の人に顧客 B の案件が見える（受入条件 13）。
 //
-// **operate の役割を持つ人だけは絞らない**（合言葉の範囲のまま）。operate は、そのアプリの
-// 運営側（返事を書き、状態を変える人）で、どの顧客の案件にも答える。絞ると、運営側が
-// 自分の会社の案件しか見えなくなる。報告を入れるときの顧客は、operate でも身元の顧客になる
-// （decodeCase）。
+// **合言葉の範囲に operate_all_tenants があるときだけ、operate の人を絞らない**
+// （合言葉の範囲のまま）。運営側が 1 つの会社にいて、どの顧客の案件にも答える構成のための
+// 明示の設定で、既定では operate の人も身元の顧客に絞る。operate を顧客側の担当者に
+// 渡すアプリで、担当者が他の顧客を読めないようにするため。報告を入れるときの顧客は、
+// どちらでも身元の顧客になる（decodeCase）。
 func (c *caller) filter() store.Filter {
 	f := filterFor(c.scope)
-	if c.id.present && !c.id.has(RoleOperate) {
+	if c.id.present && !(c.id.has(RoleOperate) && c.scope.OperateAllTenants) {
 		f.Tenants = []string{c.id.tenant}
 	}
 	return f

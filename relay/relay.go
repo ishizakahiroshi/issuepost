@@ -144,9 +144,13 @@ func seg(p string) []string { return strings.Split(p, "/") }
 var forwardRequestHeaders = []string{"Content-Type", "Accept", "If-None-Match"}
 
 // forwardResponseHeaders は台帳からブラウザへ返すヘッダー。Set-Cookie などは返さない。
-// Content-Disposition と Content-Security-Policy は添付を開く口のため（画像は inline、
-// それ以外は attachment で保存させ、どちらもアプリの画面として動かないよう sandbox を付けて返す）。
-var forwardResponseHeaders = []string{"Content-Type", "ETag", "Cache-Control", "Last-Modified", "Content-Disposition", "Content-Security-Policy"}
+// Content-Disposition・Content-Security-Policy・Cross-Origin-Resource-Policy は添付を開く口のため
+// （画像は inline、それ以外は attachment で保存させ、どちらもアプリの画面として動かないよう
+// sandbox を付け、よそのサイトから読ませない形で返す）。
+var forwardResponseHeaders = []string{
+	"Content-Type", "ETag", "Cache-Control", "Last-Modified",
+	"Content-Disposition", "Content-Security-Policy", "Cross-Origin-Resource-Policy",
+}
 
 // エラーの語。台帳の応答と同じ形（{"ok":false,"error":"..."}）で返す。
 const (

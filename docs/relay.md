@@ -23,7 +23,7 @@
 | `Authorization: Bearer <合言葉>` | アプリの合言葉。**ブラウザには一度も出さない** |
 | `X-Issuepost-Person` | 見ている人の識別子（アプリのログインの状態から） |
 | `X-Issuepost-Tenant` | その人の顧客の識別子（顧客で分かれていないアプリは付けない） |
-| `X-Issuepost-Roles` | カンマ区切り。`approve`（承認できる）・`assign`（担当を変えられる）・`operate`（状態・返事を書ける）の部分集合。無ければ空 |
+| `X-Issuepost-Roles` | カンマ区切り。`approve`（承認できる）・`assign`（担当を変えられる）・`operate`（状態・返事を書け、添付を見られる。顧客は既定で自分の顧客だけ）の部分集合。無ければ空 |
 
 4. **ブラウザから来た `X-Issuepost-*`・`Authorization`・`Cookie` は台帳へ送らない。**
    送るヘッダーは `Content-Type`・`Accept`・`If-None-Match` だけにする（並べたもの以外は送らない）
@@ -61,8 +61,12 @@
 添付は、報告した本人か `operate` を持つ人だけが足せる。本人が足せるのは 1 件につき
 `attachments.max_files` 枚までで、中身が png・jpeg・webp のものだけ（名乗った種類ではなく中身で見る）。
 添付を見られる（詳細に添付の欄が付き、実体を開ける）のも、報告した本人か `operate` を持つ人だけ。
-一覧と詳細は見ている人の顧客に絞るが、`operate` を持つ人は絞らない（合言葉の範囲のすべての顧客）。
-**`operate` は、そのアプリの運営側の人だけに付ける。**
+一覧と詳細は、見ている人の顧客に絞る。`operate` を持つ人も、既定では絞る。
+運営側が 1 つの会社にいて、どの顧客の案件にも答える構成なら、台帳の設定でその合言葉の
+`[[scopes]]` に `operate_all_tenants = true` を書く。そうすると `operate` を持つ人だけは絞らない
+（合言葉の範囲のすべての顧客の案件と添付を読む）。**書くのは、`operate` を運営側の人だけに付け、
+人の識別子が範囲のすべての顧客で一意なとき（例: グループで共通の社員の番号）だけにする。**
+顧客ごとに同じ識別子が別の人を指すと、既読と「自分」の見分けが混ざる。
 報告の本文の `legacy_ref`（アプリ側の元の ID）と `promised_due`（約束した期日）は、
 アプリのサーバーだけが付けるものなので、ヘッダーがある要求では 400 で断る。
 **ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
@@ -141,7 +145,7 @@ const LEDGER = 'https://ledger.example.com';
 const BASE = '/kaizen';
 const APP_ORIGIN = 'https://app-one.example.com';         // アプリ自身の起点
 const MAX_BODY = 11 * 1024 * 1024;
-$n = '[A-Za-z0-9_.-]+';
+$n = '(?!\.\.?(?:/|$))[A-Za-z0-9_.-]{1,110}';                  // 案件番号。`.` と `..` は通さない
 $routes = [
   'GET'   => "#^/v1/(component\\.(js|css)|vocab|cases|cases/$n|cases/$n/attachments/[0-9]{1,20}|people/me(/unread|/notify)?)$#",
   'HEAD'  => '#^/v1/component\.(js|css)$#',
@@ -168,7 +172,7 @@ if ($method !== 'GET' && $method !== 'HEAD') {            // よそのサイト�
 }
 $public = preg_match('#^/v1/component\.(js|css)$#', $rest) === 1;
 $user = $_SESSION['user'] ?? null;                        // アプリのログインの状態
-if (!$public && !$user) fail(401, 'not_signed_in');
+if (!$public && (!$user || trim((string)($user['id'] ?? '')) === '')) fail(401, 'not_signed_in');  // 空の識別子も
 $body = file_get_contents('php://input', false, null, 0, MAX_BODY + 1);
 if (strlen($body) > MAX_BODY) fail(413, 'request_too_large');
 $headers = ['Authorization: Bearer ' . getenv('ISSUEPOST_TOKEN')];
@@ -187,7 +191,7 @@ curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => 
   CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 30,
   CURLOPT_NOBODY => $method === 'HEAD',
   CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$back) {
-    foreach (['ETag', 'Content-Disposition', 'Content-Security-Policy'] as $h) {   // 添付を開く口の 2 つも返す
+    foreach (['ETag', 'Content-Disposition', 'Content-Security-Policy', 'Cross-Origin-Resource-Policy'] as $h) {  // 添付を開く口の 3 つも返す
       if (stripos($line, "$h:") === 0) $back[$h] = trim(substr($line, strlen($h) + 1));
     }
     return strlen($line);

@@ -98,6 +98,12 @@ app    = "operator_console"
 source = ["*"]
 tenant = ["*"]
 
+# operate_all_tenants（既定は false）:
+#   true にすると、中継の口が operate の役割を付けた人は、範囲のすべての顧客の案件と添付を読む。
+#   既定では operate の人も、身元の顧客（X-Issuepost-Tenant）の案件だけを読む。
+#   true にするのは、operate を運営側の人だけに付け、人の識別子が範囲のすべての顧客で
+#   一意なときだけにする（docs/relay.md）。
+
 
 # --- 言葉の定義 ---------------------------------------------------------------
 #

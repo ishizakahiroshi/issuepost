@@ -64,6 +64,14 @@ type Scope struct {
 	App    string   `toml:"app"`
 	Source []string `toml:"source"`
 	Tenant []string `toml:"tenant"`
+
+	// OperateAllTenants は、operate の役割を持つ人に、範囲の全顧客を読ませるか。
+	//
+	// **既定は読ませない**（身元の顧客だけ）。operate を顧客側の担当者にも渡すアプリで、
+	// 担当者が他の顧客の案件と添付を読めてしまわないように、合言葉ごとに明示して有効にする。
+	// 有効にするのは、人の識別子が範囲の全顧客で一意なとき（例: グループで共通の社員番号）
+	// だけにする。顧客ごとに同じ識別子が別の人を指すと、既読と「自分」の見分けが混ざる。
+	OperateAllTenants bool `toml:"operate_all_tenants"`
 }
 
 // Attachments は添付の受け取り方。

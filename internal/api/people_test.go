@@ -3,7 +3,10 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -161,7 +164,7 @@ func newNotifyHarness(t *testing.T, toml string) (*harness, *fakeNotifier) {
 	n := &fakeNotifier{}
 	srv := New(cfg, led, files, oplog.New(logs))
 	srv.SetNotifier(n)
-	return &harness{handler: srv.Handler(), ledger: led, files: files, logs: logs, cfg: cfg}, n
+	return &harness{handler: srv.Handler(), srv: srv, ledger: led, files: files, logs: logs, cfg: cfg}, n
 }
 
 // as は身元のヘッダー付きで 1 要求を送る。headers は名前と値の組を並べたもの。
@@ -616,9 +619,26 @@ func TestAttachmentsVisibleOnlyToReporterAndOperate(t *testing.T) {
 	}
 }
 
-// operate の役割の人は、身元の顧客に絞らず、合言葉の範囲のまま読む。ほかの人は身元の顧客に絞る。
-func TestOperateReadsAllTenantsInScope(t *testing.T) {
+// 既定では operate の人も身元の顧客に絞る。operate を顧客側の担当者に渡すアプリで、
+// 担当者が他の顧客の案件と添付を読めないように。
+func TestOperateStaysInOwnTenantByDefault(t *testing.T) {
 	h := newHarnessWith(t, twoTenants(exampleTOML))
+	h.as(http.MethodGet, "/v1/cases", keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a", HeaderRoles, "operate")
+	if f := h.ledger.filterSnapshot(); len(f.Tenants) != 1 || f.Tenants[0] != "tenant_a" {
+		t.Errorf("設定が無いのに operate へ他の顧客を見せている: %+v", f)
+	}
+}
+
+// operateAllTenants は、app_one の範囲を 2 つの顧客にし、operate に全顧客を読ませる。
+func operateAllTenants(toml string) string {
+	return strings.Replace(twoTenants(toml), `tenant = ["tenant_a", "tenant_b"]`,
+		"tenant = [\"tenant_a\", \"tenant_b\"]\noperate_all_tenants = true", 1)
+}
+
+// operate_all_tenants を書いた合言葉では、operate の人は範囲の全顧客を読む。
+// ほかの人は身元の顧客に絞る。
+func TestOperateReadsAllTenantsInScope(t *testing.T) {
+	h := newHarnessWith(t, operateAllTenants(exampleTOML))
 	h.as(http.MethodGet, "/v1/cases", keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a", HeaderRoles, "operate")
 	if f := h.ledger.filterSnapshot(); len(f.Tenants) != 2 {
 		t.Errorf("operate なのに顧客を絞っている: %+v", f)
@@ -642,12 +662,15 @@ func TestOperateReadsAllTenantsInScope(t *testing.T) {
 // どれも画面として動かない形（nosniff・sandbox）で返す。
 func TestGetAttachment(t *testing.T) {
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
+	digest := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 	setup := func() *harness {
 		h := newAttachHarness(t)
 		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person}
 		h.ledger.itemFound = true
 		h.ledger.attachFound = true
-		h.ledger.attachment = store.Attachment{ID: 11, Ref: "app_one-41-abc-画面.png", Filename: "画面.png", Mime: "image/png"}
+		h.ledger.attachment = store.Attachment{
+			ID: 11, Ref: "app_one-41-abc-画面.png", Filename: "画面.png", Mime: "image/png", SHA256: digest(png),
+		}
 		h.files.blobs = map[string][]byte{"app_one-41-abc-画面.png": png}
 		return h
 	}
@@ -662,7 +685,8 @@ func TestGetAttachment(t *testing.T) {
 	hd := w.Header()
 	if hd.Get("Content-Type") != "image/png" || !strings.HasPrefix(hd.Get("Content-Disposition"), "inline") ||
 		hd.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(hd.Get("Content-Security-Policy"), "sandbox") ||
-		hd.Get("Cache-Control") != "private, no-store" {
+		!strings.Contains(hd.Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
+		hd.Get("Cross-Origin-Resource-Policy") != "same-origin" || hd.Get("Cache-Control") != "private, no-store" {
 		t.Errorf("見出しが違う: %v", hd)
 	}
 	if !strings.Contains(hd.Get("Content-Disposition"), "filename*=utf-8''") {
@@ -704,12 +728,50 @@ func TestGetAttachment(t *testing.T) {
 	} {
 		h = setup()
 		h.ledger.attachment.Mime = c.mime
+		h.ledger.attachment.SHA256 = digest(c.data)
 		h.files.blobs = map[string][]byte{"app_one-41-abc-画面.png": c.data}
 		w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/octet-stream" ||
 			!strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
 			t.Errorf("%s: 画面として開ける形で返している: %d %v", c.name, w.Code, w.Header())
 		}
+	}
+
+	// 置き場の中身が受け取ったときと違えば返さない。sha256 の記録が無いときも返さない。
+	h = setup()
+	h.files.blobs = map[string][]byte{"app_one-41-abc-画面.png": append(append([]byte{}, png...), 1)}
+	wantError(t, h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a"),
+		http.StatusBadGateway, errAttachmentMismatch)
+	h = setup()
+	h.ledger.attachment.SHA256 = ""
+	wantError(t, h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a"),
+		http.StatusBadGateway, errAttachmentMismatch)
+
+	// 返す名前の拡張子は、返す種類に合わせる。書式文字（右から左への切り替え）は落とす。
+	for _, c := range []struct{ name, want string }{
+		{"evil.html", "evil.png"},
+		{"x.svg", "x.png"},
+		{"photo.PNG", "photo.PNG"},
+		{"a" + string(rune(0x202e)) + "gnp.html", "agnp.png"},
+	} {
+		h = setup()
+		h.ledger.attachment.Filename = c.name
+		w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
+		_, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+		if err != nil || params["filename"] != c.want {
+			t.Errorf("%q: 返す名前が違う: %q（%q のはず）", c.name, params["filename"], c.want)
+		}
+	}
+
+	// 同時に返す数の上限に当たっていれば、待たせずに断る。
+	h = setup()
+	for i := 0; i < maxConcurrentAttachmentGets; i++ {
+		h.srv.attachGets <- struct{}{}
+	}
+	w = h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
+	wantError(t, w, http.StatusServiceUnavailable, errAttachmentBusy)
+	if w.Header().Get("Retry-After") == "" {
+		t.Error("上限に当たったのに、いつ試し直すかを伝えていない")
 	}
 
 	// id が数でなければ「無い」。

@@ -279,6 +279,7 @@ func (f *fakeLedger) snapshot() (int, store.NewCase) {
 
 type harness struct {
 	handler http.Handler
+	srv     *Server
 	ledger  *fakeLedger
 	files   *fakeFiles
 	logs    *bytes.Buffer
@@ -300,7 +301,7 @@ func newHarnessWith(t *testing.T, toml string) *harness {
 	files := &fakeFiles{}
 	logs := &bytes.Buffer{}
 	srv := New(cfg, led, files, oplog.New(logs))
-	return &harness{handler: srv.Handler(), ledger: led, files: files, logs: logs, cfg: cfg}
+	return &harness{handler: srv.Handler(), srv: srv, ledger: led, files: files, logs: logs, cfg: cfg}
 }
 
 // attachTOML は添付の置き場を設定した版。実値は 1 つも入っていない。

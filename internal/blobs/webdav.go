@@ -167,6 +167,10 @@ func (d *WebDAV) Get(ctx context.Context, ref string, max int64) ([]byte, error)
 	default:
 		return nil, fmt.Errorf("blobs: 読めなかった（%d）", res.StatusCode)
 	}
+	// 長さを名乗っていて上限を超えるなら、読み始める前に断る。
+	if res.ContentLength > max {
+		return nil, fmt.Errorf("blobs: 上限より大きい")
+	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, max+1))
 	if err != nil {
 		return nil, fmt.Errorf("blobs: 読み切れなかった")

@@ -63,6 +63,11 @@ func TestGet(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		case "/box/big":
 			_, _ = w.Write([]byte(strings.Repeat("x", 11)))
+		case "/box/chunked":
+			// 長さを名乗らない応答。読みながら上限で止める。
+			_, _ = w.Write([]byte(strings.Repeat("x", 6)))
+			w.(http.Flusher).Flush()
+			_, _ = w.Write([]byte(strings.Repeat("x", 6)))
 		default:
 			_, _ = w.Write([]byte("bytes"))
 		}
@@ -74,8 +79,10 @@ func TestGet(t *testing.T) {
 	if gotMethod != http.MethodGet || gotPath != "/box/app_one-1-abc-画面.png" {
 		t.Errorf("読んだ先が違う: %s %s", gotMethod, gotPath)
 	}
-	if _, err := d.Get(context.Background(), "big", 10); err == nil {
-		t.Error("上限より大きいものを読んだ")
+	for _, name := range []string{"big", "chunked"} {
+		if _, err := d.Get(context.Background(), name, 10); err == nil {
+			t.Errorf("%s: 上限より大きいものを読んだ", name)
+		}
 	}
 	if _, err := d.Get(context.Background(), "gone", 10); !errors.Is(err, ErrNotFound) {
 		t.Errorf("無いことが伝わらない: %v", err)
