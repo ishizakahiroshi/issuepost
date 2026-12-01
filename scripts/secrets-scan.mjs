@@ -68,6 +68,7 @@ function isAllowedEmail(matched) {
 const ALLOWED_PUBLIC_NAMES = [
   'Nextcloud', // 公開 OSS 製品名
   'Portal',    // 一般英単語（社内ポータル台帳名の bare variant）
+  'issuepost', // このリポジトリ自身の公開名（台帳の配置行の bare variant）
 ];
 
 const BINARY_EXTS = new Set([
