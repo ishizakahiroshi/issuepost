@@ -5,6 +5,11 @@
  *   <link rel="stylesheet" href="/kaizen/v1/component.css">
  *   <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
  *
+ * 呼び方（window.Issuepost）:
+ *   open({ screenId, featureIds: [{ id, label }], environment, version, url, title, body })
+ *     報告の窓。title・body は初期値で、同じ画面の書きかけがあるときは書きかけを優先する
+ *   openList() 一覧と詳細 / openSettings() 知らせの受け取りの設定 / mountBadge(el) 未読の数
+ *
  * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
  * **合言葉も、人を表す欄（reporter_ref・tenant_ref・actor_ref・author_ref）も、X-Issuepost-* の見出しも、
  * ブラウザからは送らない。**中継の口がログインの状態から付け、台帳はそちらを使う（設計文書 §4・取り決め 1）。
@@ -1138,6 +1143,11 @@
       titleInput.value = typeof saved.title === 'string' ? saved.title : '';
       bodyInput.value = typeof saved.body === 'string' ? saved.body : '';
       if (featureSelect) featureSelect.value = restorableChoice(saved.feature, features.map(function (f) { return f.id; }));
+    } else {
+      // 書きかけが無いときだけ、呼ぶ側が渡した初期値を入れる（例: エラーの表示から開いたときの番号）。
+      // 書きかけを上書きしない。人が書いた文を、呼ぶ側の値で消さない。
+      if (typeof o.title === 'string') titleInput.value = o.title.slice(0, TITLE_MAX);
+      if (typeof o.body === 'string') bodyInput.value = o.body;
     }
 
     d.cleanups.push(function () {
