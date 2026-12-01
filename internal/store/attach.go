@@ -71,6 +71,19 @@ func (s *Store) AddAttachment(ctx context.Context, f Filter, number string, a Ne
 	return uint64(n), true, nil
 }
 
+const liveAttachmentsSQL = `
+SELECT COUNT(*) FROM case_attachments WHERE case_id = ? AND deleted_at IS NULL`
+
+// LiveAttachments は案件に付いている、実体がまだ在る添付の数を返す。
+// **範囲を確かめて引いた案件の id だけを渡す。**
+func (s *Store) LiveAttachments(ctx context.Context, caseID uint64) (int, error) {
+	var n int
+	if err := s.db.QueryRowContext(ctx, liveAttachmentsSQL, caseID).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: 添付の数を引けない")
+	}
+	return n, nil
+}
+
 const usedBytesSQL = `
 SELECT COALESCE(SUM(size_bytes), 0) FROM case_attachments WHERE deleted_at IS NULL`
 

@@ -62,6 +62,8 @@ type fakeLedger struct {
 	linkAdded   bool
 	attachment  store.Attachment
 	attachFound bool
+	attachGone  bool // 引いたあとで案件が範囲から外れた（AddAttachment だけが見つけられない）
+	live        int  // 案件に付いている添付の数
 	used        uint64
 	events      []store.AppliedEvent
 	extras      store.Extras
@@ -134,7 +136,16 @@ func (f *fakeLedger) AddAttachment(_ context.Context, filter store.Filter, _ str
 	if f.err != nil {
 		return 0, false, f.err
 	}
-	return 11, f.itemFound, nil
+	return 11, f.itemFound && !f.attachGone, nil
+}
+
+func (f *fakeLedger) LiveAttachments(_ context.Context, _ uint64) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return 0, f.err
+	}
+	return f.live, nil
 }
 
 func (f *fakeLedger) FindAttachment(_ context.Context, filter store.Filter, _ string, _ uint64) (store.Attachment, bool, error) {
@@ -304,6 +315,11 @@ func (h *harness) send(method, path, key, body string) *httptest.ResponseRecorde
 
 // upload は multipart で 1 件送る。
 func (h *harness) upload(key, path, filename, mimeType string, data []byte) *httptest.ResponseRecorder {
+	return h.uploadAs(key, path, filename, mimeType, data, nil)
+}
+
+// uploadAs は身元のヘッダーを付けて multipart で 1 件送る（中継の口を通った形）。
+func (h *harness) uploadAs(key, path, filename, mimeType string, data []byte, headers map[string]string) *httptest.ResponseRecorder {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	head := make(textproto.MIMEHeader)
@@ -327,6 +343,9 @@ func (h *harness) upload(key, path, filename, mimeType string, data []byte) *htt
 	r.Header.Set("Content-Type", mw.FormDataContentType())
 	if key != "" {
 		r.Header.Set("Authorization", "Bearer "+key)
+	}
+	for k, v := range headers {
+		r.Header.Set(k, v)
 	}
 	w := httptest.NewRecorder()
 	h.handler.ServeHTTP(w, r)
@@ -1104,14 +1123,83 @@ func TestAttachmentStoreFull(t *testing.T) {
 	}
 }
 
-// 行が入らなかったら、置いたものを引き取る。実体の無い参照を残さない。
-func TestAttachmentRollsBackBlob(t *testing.T) {
+// 範囲の外の番号には、置き場へ書く前に断る。孤児を作らない。
+func TestAttachmentOutOfScopeWritesNothing(t *testing.T) {
 	h := newAttachHarness(t)
 	h.ledger.itemFound = false // 範囲の外
 	w := h.upload(keyAppOne, "/v1/cases/app_two-41/attachments", "a.bin", "", []byte("x"))
 	wantError(t, w, http.StatusNotFound, errNotFound)
+	if name, _, removed := h.files.snapshot(); name != "" || len(removed) != 0 {
+		t.Errorf("範囲の外なのに置き場へ書いている: %q %+v", name, removed)
+	}
+}
+
+// 行が入らなかったら、置いたものを引き取る。実体の無い参照を残さない。
+func TestAttachmentRollsBackBlob(t *testing.T) {
+	h := newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.attachGone = true // 引いたあとで範囲から外れた
+	w := h.upload(keyAppOne, "/v1/cases/app_one-41/attachments", "a.bin", "", []byte("x"))
+	wantError(t, w, http.StatusNotFound, errNotFound)
 	if _, _, removed := h.files.snapshot(); len(removed) != 1 {
 		t.Errorf("置いたものを引き取っていない: %+v", removed)
+	}
+}
+
+// ブラウザから来た添付（身元がある）は、報告した本人か operate の役割を持つ人だけ。
+// 枚数は 1 回の報告の上限まで、種類は中身から判じた png・jpeg・webp だけ。
+func TestBrowserAttachmentLimits(t *testing.T) {
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
+	asPerson := func(h *harness, person, roles, name, mimeType string, data []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.uploadAs(keyAppOne, "/v1/cases/app_one-41/attachments", name, mimeType, data, map[string]string{
+			HeaderPerson: person, HeaderTenant: "tenant_a", HeaderRoles: roles,
+		})
+	}
+
+	// 報告した本人は付けられる。種類は中身から判じたもので残す。
+	h := newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	if w := asPerson(h, "u-1001", "", "a.png", "application/octet-stream", png); w.Code != http.StatusCreated {
+		t.Fatalf("本人が付けられない: %d (%s)", w.Code, w.Body.String())
+	}
+	if h.ledger.lastAttach.Mime != "image/png" {
+		t.Errorf("中身から判じた種類で残していない: %q", h.ledger.lastAttach.Mime)
+	}
+
+	// 本人でない人は付けられない。置き場へも書かない。
+	h = newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	wantError(t, asPerson(h, "u-2002", "", "a.png", "image/png", png), http.StatusForbidden, errRoleRequired)
+	if name, _, _ := h.files.snapshot(); name != "" {
+		t.Error("本人でないのに置き場へ書いている")
+	}
+
+	// operate の役割があれば、本人でなくても付けられ、種類も問わない。
+	h = newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	if w := asPerson(h, "u-9001", "operate", "log.txt", "text/plain", []byte("log")); w.Code != http.StatusCreated {
+		t.Fatalf("operate が付けられない: %d (%s)", w.Code, w.Body.String())
+	}
+
+	// 枚数を使い切っていれば断る。
+	h = newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	h.ledger.live = 5
+	wantError(t, asPerson(h, "u-1001", "", "a.png", "image/png", png), http.StatusConflict, errTooManyFiles)
+
+	// 画像でないものは、名乗りが image/png でも断る。
+	h = newAttachHarness(t)
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	wantError(t, asPerson(h, "u-1001", "", "a.png", "image/png", []byte("<html><script>x</script>")),
+		http.StatusUnsupportedMediaType, errUnsupportedFile)
+	if name, _, _ := h.files.snapshot(); name != "" {
+		t.Error("画像でないのに置き場へ書いている")
 	}
 }
 

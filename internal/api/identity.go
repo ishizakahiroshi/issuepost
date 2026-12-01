@@ -201,7 +201,13 @@ func isPrintable(v string) bool {
 	return true
 }
 
+// isControlLike は、目に見えないか、見えている並びを変える文字かを見る。
+//
+// 「見える文字」（文字・記号・数字・句読点・結合文字・空白）以外をすべて断る。
+// 改行・制御文字・行や段落の区切り・書く向きを変える文字に加え、幅の無い空白（U+200B）・
+// 向きの印（U+200E・U+061C）・BOM（U+FEFF）・タグ文字（U+E0000 台）・私用の文字・
+// 割り当ての無い文字も入る。**危ない文字を 1 つずつ数え上げる形にしない。**
+// 数え忘れた文字が、見出しに 1 行で出る欄へそのまま通る。
 func isControlLike(r rune) bool {
-	return unicode.IsControl(r) || r == 0x2028 || r == 0x2029 ||
-		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
+	return !unicode.IsGraphic(r) || r == utf8.RuneError
 }

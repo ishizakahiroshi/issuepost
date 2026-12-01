@@ -180,6 +180,31 @@ func (h *harness) as(method, path, key, body string, headers ...string) *httptes
 
 // --- 取り決め 1: 身元のヘッダー -------------------------------------------------
 
+// 元の ID と約束の期日はアプリのサーバーだけが付ける。ブラウザ（身元がある）から来たら断る。
+// 受けると、期日は役割なしで決められ、元の ID は先に名乗った人の案件に本物の報告が吸い込まれる。
+func TestIdentityRejectsServerOnlyFields(t *testing.T) {
+	for _, extra := range []string{`"legacy_ref":"1043"`, `"promised_due":"2026-12-31"`} {
+		h := newHarness(t)
+		body := `{"kind":"bug","title":"t","body":"b",` + extra + `}`
+		wantError(t, h.as(http.MethodPost, "/v1/cases", keyAppOne, body,
+			HeaderPerson, person, HeaderTenant, "tenant_a", HeaderRoles, ""), http.StatusBadRequest, respond.InvalidRequest)
+		if calls, _ := h.ledger.snapshot(); calls != 0 {
+			t.Errorf("%s で台帳が呼ばれた", extra)
+		}
+	}
+}
+
+// 同じ元の ID が別の顧客の案件にあるとき、その番号を返さずに 409 で断る。
+func TestLegacyRefTakenByOtherTenant(t *testing.T) {
+	h := newHarness(t)
+	h.ledger.err = store.ErrLegacyTaken
+	w := h.post(keyAppOne, humanCase(`"legacy_ref":"1042"`))
+	wantError(t, w, http.StatusConflict, errLegacyTaken)
+	if strings.Contains(w.Body.String(), "app_one-") {
+		t.Errorf("別の顧客の案件の番号を返している: %s", w.Body.String())
+	}
+}
+
 // 人のヘッダーがあるとき、本文の reporter_ref と tenant_ref は捨ててヘッダーの値を使う。
 // 部品は出どころを書かないので、人の報告として受ける。
 func TestIdentityOverridesReporterAndTenant(t *testing.T) {
@@ -411,6 +436,12 @@ func TestRejectsControlCharsInRefs(t *testing.T) {
 		{"版", strings.Replace(humanCase(""), `"version":"3.2.1"`, `"version":`+esc("3.2.1\u202E"), 1)},
 		{"URL", strings.Replace(humanCase(""), `"url":"https://app.example.com/sheets/monthly"`, `"url":`+esc("https://app.example.com/\r\nx"), 1)},
 		{"元 ID", humanCase(`"legacy_ref":` + esc("1042\t"))},
+		// 目に見えない文字も断る（幅の無い空白・タグ文字・向きの印・BOM・私用の文字）。
+		{"画面の幅の無い空白", strings.Replace(humanCase(""), `"screen_id":"monthly-sheet"`, `"screen_id":`+esc("s\u200B 運営からの指示"), 1)},
+		{"画面のタグ文字", strings.Replace(humanCase(""), `"screen_id":"monthly-sheet"`, `"screen_id":`+esc("s\U000E0049\U000E0047"), 1)},
+		{"機能の向きの印", strings.Replace(humanCase(""), `"feature_id":"save"`, `"feature_id":`+esc("save\u061C\u200E"), 1)},
+		{"版の BOM", strings.Replace(humanCase(""), `"version":"3.2.1"`, `"version":`+esc("3.2.1\uFEFF"), 1)},
+		{"URL の私用の文字", strings.Replace(humanCase(""), `"url":"https://app.example.com/sheets/monthly"`, `"url":`+esc("https://app.example.com/\uE000"), 1)},
 	}
 	for _, c := range intake {
 		t.Run(c.name, func(t *testing.T) {

@@ -183,7 +183,13 @@ INSERT INTO case_events (case_id, event_type, from_value, to_value, note, actor_
 VALUES (?,?,NULL,?,'',?)`
 
 const findByLegacySQL = `
-SELECT id, number, status FROM cases WHERE source = ? AND legacy_ref = ?`
+SELECT id, number, status, tenant_ref FROM cases WHERE source = ? AND legacy_ref = ?`
+
+// ErrLegacyTaken は、同じ (source, legacy_ref) の案件が別の顧客のものとして既にある。
+//
+// **その案件の番号も状態も返さない。**返すと、legacy_ref を当てていくだけで
+// 別の顧客の案件の番号と状態が読めてしまう。
+var ErrLegacyTaken = errors.New("store: 同じ legacy_ref の案件が別の顧客にある")
 
 // CreateCase は案件を 1 件保存し、発行した番号を返す。
 //
@@ -197,7 +203,7 @@ func (s *Store) CreateCase(ctx context.Context, c NewCase) (Created, error) {
 	// 送り主が自分側の ID を付けているなら、先に見る。
 	// 採番してから一意制約で弾かれるより、番号を飛ばさずに済む。
 	if c.LegacyRef != "" {
-		got, ok, err := s.findByLegacy(ctx, c.Source, c.LegacyRef)
+		got, ok, err := s.findByLegacy(ctx, c.Source, c.TenantRef, c.LegacyRef)
 		if err != nil {
 			return Created{}, err
 		}
@@ -234,7 +240,7 @@ func (s *Store) CreateCase(ctx context.Context, c NewCase) (Created, error) {
 		// 番号は 1 つ飛ぶが、番号が連番である必要は無い（指すのは案件であって順番ではない）。
 		if isDuplicate(err) && c.LegacyRef != "" {
 			_ = tx.Rollback()
-			got, ok, ferr := s.findByLegacy(ctx, c.Source, c.LegacyRef)
+			got, ok, ferr := s.findByLegacy(ctx, c.Source, c.TenantRef, c.LegacyRef)
 			if ferr != nil {
 				return Created{}, ferr
 			}
@@ -268,17 +274,24 @@ func (s *Store) CreateCase(ctx context.Context, c NewCase) (Created, error) {
 	return Created{ID: uint64(id), Number: number, Status: c.Status}, nil
 }
 
-func (s *Store) findByLegacy(ctx context.Context, source, legacy string) (Created, bool, error) {
+// findByLegacy は同じ (source, legacy_ref) の案件を引く。
+//
+// 一意の制約は (source, legacy_ref) なので、顧客が違っても同じ値は 2 件入らない。
+// **見つかった案件の顧客が違えば [ErrLegacyTaken] を返し、番号も状態も渡さない。**
+func (s *Store) findByLegacy(ctx context.Context, source, tenant, legacy string) (Created, bool, error) {
 	var (
-		id             uint64
-		number, status string
+		id                     uint64
+		number, status, holder string
 	)
-	err := s.db.QueryRowContext(ctx, findByLegacySQL, source, legacy).Scan(&id, &number, &status)
+	err := s.db.QueryRowContext(ctx, findByLegacySQL, source, legacy).Scan(&id, &number, &status, &holder)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Created{}, false, nil
 	case err != nil:
 		return Created{}, false, fmt.Errorf("store: 既存の案件を引けない")
+	}
+	if holder != tenant {
+		return Created{}, false, ErrLegacyTaken
 	}
 	return Created{ID: id, Number: number, Status: status, Existed: true}, true, nil
 }

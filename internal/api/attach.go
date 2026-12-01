@@ -41,7 +41,21 @@ const (
 
 	// errFileTooLarge は 1 件が大きすぎる。切らずに拒否する（題名と同じ扱い）。
 	errFileTooLarge respond.Code = "file_too_large"
+
+	// errTooManyFiles は、ブラウザから付けられる枚数をもう使い切っている。
+	errTooManyFiles respond.Code = "too_many_files"
+
+	// errUnsupportedFile は、ブラウザから付けられる種類（png・jpeg・webp）ではない。
+	errUnsupportedFile respond.Code = "unsupported_file_type"
 )
+
+// browserImageTypes はブラウザから付けられる種類。部品の窓と同じ一覧。
+// **名乗った種類ではなく、中身の先頭から判じた種類で見る。**名乗りは送り手が変えられる。
+var browserImageTypes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/webp": true,
+}
 
 // 添付の部の名前。multipart の中でこの名前の部だけを見る。
 const filePartName = "file"
@@ -93,6 +107,43 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
+	// **置き場へ書く前に、範囲の中の案件かを見る。**書いてから確かめると、範囲の外の番号でも
+	// 実体が一度置かれ、消しに失敗すれば孤児が残る。
+	target, found, err := s.ledger.GetCase(r.Context(), c.filter(), number)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+	if !found {
+		respond.Error(w, http.StatusNotFound, errNotFound)
+		return
+	}
+
+	// ブラウザから来た添付（身元がある）は、報告した本人か operate の役割を持つ人だけ。
+	// 部品の窓は、報告を送った直後に、その人が選んだ画像だけを付ける。
+	// 本人でもないのに付けられると、他人の案件へ何でも足せ、置き場の上限を使い切って
+	// 全員の添付を止められる。
+	limited := c.id.present && !c.id.has(RoleOperate)
+	if limited {
+		if target.ReporterRef != c.id.person {
+			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errRoleRequired), oplog.Str("role", RoleOperate))
+			respond.Error(w, http.StatusForbidden, errRoleRequired)
+			return
+		}
+		n, err := s.ledger.LiveAttachments(r.Context(), target.ID)
+		if err != nil {
+			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
+		if n >= s.cfg.Attachments.maxFilesPerReport() {
+			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errTooManyFiles))
+			respond.Error(w, http.StatusConflict, errTooManyFiles)
+			return
+		}
+	}
+
 	data, filename, mimeType, code := s.readFilePart(r)
 	if code != "" {
 		status := http.StatusBadRequest
@@ -102,6 +153,16 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", code))
 		respond.Error(w, status, code)
 		return
+	}
+	if limited {
+		// 名乗った種類ではなく、中身から判じた種類で見て、その種類で残す。
+		sniffed := http.DetectContentType(data)
+		if !browserImageTypes[sniffed] {
+			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errUnsupportedFile))
+			respond.Error(w, http.StatusUnsupportedMediaType, errUnsupportedFile)
+			return
+		}
+		mimeType = sniffed
 	}
 
 	// 置き場の上限に当たっていないかを、置く前に見る。

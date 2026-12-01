@@ -67,6 +67,10 @@ const (
 	// errLedgerUnavailable は台帳へ保存できなかった。
 	// **番号は返さない。**発行されていないので、呼ぶ側が番号を出せる経路が無い。
 	errLedgerUnavailable respond.Code = "ledger_unavailable"
+
+	// errLegacyTaken は、同じ legacy_ref が別の顧客の案件に使われている。
+	// **その案件の番号は返さない**（返すと別の顧客の案件を当てて読めてしまう）。
+	errLegacyTaken respond.Code = "legacy_ref_taken"
 )
 
 // 長さの上限は、すべてスキーマ（sql/0001_initial.sql）の列から来ている。
@@ -111,6 +115,8 @@ type Ledger interface {
 	FindAttachment(ctx context.Context, f store.Filter, number string, id uint64) (store.Attachment, bool, error)
 	MarkAttachmentDeleted(ctx context.Context, id uint64, reason string) error
 	UsedBytes(ctx context.Context) (uint64, error)
+	// LiveAttachments は案件に付いている添付の数。**範囲を確かめて引いた案件の id だけを渡す。**
+	LiveAttachments(ctx context.Context, caseID uint64) (int, error)
 
 	// 人ごとの口（people.go）。顧客と人を受け取る口は、範囲を受け口で決めてから呼ぶ。
 	MarkRead(ctx context.Context, f store.Filter, number, viewer string) (found bool, err error)
@@ -246,6 +252,16 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	created, err := s.ledger.CreateCase(r.Context(), newCase)
+	if errors.Is(err, store.ErrLegacyTaken) {
+		// 同じ元の ID が別の顧客の案件に使われている。その案件の番号は返さない。
+		s.logger.Print(
+			oplog.Str("app", app.Name),
+			oplog.Str("source", newCase.Source),
+			oplog.Str("error", errLegacyTaken),
+		)
+		respond.Error(w, http.StatusConflict, errLegacyTaken)
+		return
+	}
 	if err != nil {
 		// 保存できていないので番号は出さない。預からないし、送り直しもしない。
 		// 呼ぶ側は失敗として扱い、書いた文を画面に残す（設計文書 §3）。
@@ -314,6 +330,13 @@ func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, res
 	var tenant string
 	if c.id.present {
 		// 人が書く窓から来たもの。出どころを書かない部品の本文は、人の報告として受ける。
+		//
+		// **元の ID と約束の期日は、アプリのサーバーだけが付けるもの。**ブラウザから来たら断る。
+		// 受けると、期日は運営の役割なしで決められ（PATCH では役割が要る）、元の ID は
+		// 先に名乗った人の案件に後から来た本物の報告が吸い込まれる。
+		if req.LegacyRef != "" || req.PromisedDue != "" {
+			return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
+		}
 		req.ReporterRef = c.id.person
 		req.TenantRef = ""
 		if req.Origin == "" {
