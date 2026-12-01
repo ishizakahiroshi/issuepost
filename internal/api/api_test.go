@@ -70,6 +70,9 @@ type fakeLedger struct {
 	extras      store.Extras
 	extrasFor   uint64
 
+	// 「関わった案件だけ」の側。case_people にいる案件の id。
+	involved map[uint64]bool
+
 	// 人ごとの側（people_test.go）。
 	lastViewer   string
 	unread       []string

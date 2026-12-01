@@ -53,6 +53,21 @@ func (f *fakeLedger) MarkRead(_ context.Context, filter store.Filter, _, viewer 
 	return f.itemFound, nil
 }
 
+func (f *fakeLedger) InvolvedCases(_ context.Context, _ string, ids []uint64) (map[uint64]bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return nil, f.err
+	}
+	out := map[uint64]bool{}
+	for _, id := range ids {
+		if f.involved[id] {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
 func (f *fakeLedger) Unread(_ context.Context, filter store.Filter, p string) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

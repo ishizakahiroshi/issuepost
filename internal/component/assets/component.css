@@ -646,6 +646,14 @@
   border-color: var(--ip-accent);
 }
 
+/* 開けない行（押せない）。枠の色を変えない。 */
+.issuepost .issuepost-row-locked,
+.issuepost .issuepost-row-locked:hover {
+  border-color: var(--ip-border);
+  background: var(--ip-surface);
+  cursor: default;
+}
+
 .issuepost .issuepost-row-head {
   display: flex;
   flex-wrap: wrap;

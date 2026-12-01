@@ -48,7 +48,24 @@ func (s *Server) handleMarkRead(w http.ResponseWriter, r *http.Request, number s
 		return
 	}
 
-	found, err := s.ledger.MarkRead(r.Context(), c.filter(), number, c.id.person)
+	// 「関わった案件だけ」の人は、開けない案件に既読を付けられない（「無い」と答える）。
+	if c.involvedOnly() {
+		kase, ok, err := s.ledger.GetCase(r.Context(), c.readFilter(), number)
+		if err == nil && ok {
+			ok, err = s.canSeeCase(r.Context(), c, kase)
+		}
+		if err != nil {
+			s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
+		if !ok {
+			respond.Error(w, http.StatusNotFound, errNotFound)
+			return
+		}
+	}
+
+	found, err := s.ledger.MarkRead(r.Context(), c.readFilter(), number, c.id.person)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -129,7 +146,7 @@ func resolveWho(r *http.Request, c *caller, ref string) (who, int, respond.Code)
 		if !c.id.present {
 			return who{}, http.StatusBadRequest, errPersonRequired
 		}
-		return who{person: c.id.person, tenant: c.id.tenant, roles: c.id.roleList(), filter: c.filter()}, 0, ""
+		return who{person: c.id.person, tenant: c.id.tenant, roles: c.id.roleList(), filter: c.readFilter()}, 0, ""
 	}
 
 	// 人を名指しできるのは運営側の合言葉だけ。アプリの合言葉で他人の設定を読めると、

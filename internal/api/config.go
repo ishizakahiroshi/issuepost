@@ -72,6 +72,14 @@ type Scope struct {
 	// 有効にするのは、人の識別子が範囲の全顧客で一意なとき（例: グループで共通の社員番号）
 	// だけにする。顧客ごとに同じ識別子が別の人を指すと、既読と「自分」の見分けが混ざる。
 	OperateAllTenants bool `toml:"operate_all_tenants"`
+
+	// InvolvedOnly は、身元があり operate を持たない人に、関わった案件だけの詳細を見せるか。
+	//
+	// 関わった案件は、報告した本人か、「同じです」を押した（case_people にいる）案件。
+	// それ以外の案件は、一覧に番号・状態・題名だけを出し（開けない印を付ける）、
+	// 報告した人・担当・発生した URL を出さない。検知した異常（origin=detected）は一覧にも出さない。
+	// **既定は false**（同じ顧客の人は、どの案件の詳細も読める）。
+	InvolvedOnly bool `toml:"involved_only"`
 }
 
 // Attachments は添付の受け取り方。

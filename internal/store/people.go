@@ -32,6 +32,39 @@ func (s *Store) MarkRead(ctx context.Context, f Filter, number, viewer string) (
 	return true, nil
 }
 
+// InvolvedCases は、ids のうち、その人が「同じです」を押した（case_people にいる）案件を返す。
+//
+// 報告した本人かどうかは案件の行で分かるので、ここでは見ない。
+// 「関わった人だけ」の範囲（involved_only）で、詳細を見せてよいかを決めるのに使う。
+func (s *Store) InvolvedCases(ctx context.Context, person string, ids []uint64) (map[uint64]bool, error) {
+	out := make(map[uint64]bool, len(ids))
+	if person == "" || len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(ids)+1)
+	args = append(args, person)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	q := "SELECT case_id FROM case_people WHERE reporter_ref = ? AND case_id IN (" + placeholders(len(ids)) + ")"
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: 関わった案件を引けない")
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("store: 関わった案件を読めない")
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 関わった案件を読み切れない")
+	}
+	return out, nil
+}
+
 // unreadSQL は、その人の未読の案件を引く。%[1]s に範囲の条件が入る（2 回）。
 //
 // 対象は、その人が報告した案件と「同じです」を押した案件。

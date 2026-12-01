@@ -8,6 +8,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -56,6 +57,9 @@ type caseItem struct {
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	People      int       `json:"people,omitempty"`
+	// Locked は、見ている人がこの案件の詳細を開けない（「関わった案件だけ」の範囲で、
+	// 関わっていない）ことを表す。部品は押せない行にして、開けない理由を添える。
+	Locked bool `json:"locked,omitempty"`
 }
 
 // caseList は一覧の応答。
@@ -127,7 +131,13 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cases, err := s.ledger.ListCases(r.Context(), c.filter(), match, page)
+	cases, err := s.ledger.ListCases(r.Context(), c.readFilter(), match, page)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+	involved, err := s.involvedIn(r.Context(), c, cases)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -135,8 +145,8 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := caseList{Cases: make([]caseItem, 0, len(cases))}
-	for _, c := range cases {
-		out.Cases = append(out.Cases, toItem(c, false))
+	for _, kase := range cases {
+		out.Cases = append(out.Cases, c.listItem(kase, involved == nil || involved[kase.ID]))
 	}
 	// 返した件数が上限と同じときだけ、続きの目印を付ける。
 	// 少なければそこで終わりなので、空振りの 1 回を呼ぶ側にさせない。
@@ -160,11 +170,20 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		return
 	}
 
-	c, found, err := s.ledger.GetCase(r.Context(), caller.filter(), number)
+	c, found, err := s.ledger.GetCase(r.Context(), caller.readFilter(), number)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 		return
+	}
+	if found {
+		// 「関わった案件だけ」の人には、関わっていない案件を「無い」と答える。
+		found, err = s.canSeeCase(r.Context(), caller, c)
+		if err != nil {
+			s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
 	}
 	if !found {
 		// 範囲の外も、ここへ来る。理由を分けない。
@@ -179,6 +198,10 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		return
 	}
 	d := toDetail(c, extras)
+	if caller.involvedOnly() && c.ReporterRef != caller.id.person {
+		// 「同じです」を押した人にも、報告した人の識別子は見せない。
+		d.ReporterRef = ""
+	}
 	if !caller.canSeeAttachments(c.ReporterRef) {
 		// 添付は、報告した本人と operate の役割の人だけに見せる。ほかの人には欄ごと出さない
 		// （名前も数も出さない。画面の写しには、書いた人以外の情報が写っていることがある）。
@@ -196,6 +219,66 @@ func (c *caller) canSeeAttachments(reporterRef string) bool {
 		return true
 	}
 	return c.id.has(RoleOperate) || (reporterRef != "" && c.id.person == reporterRef)
+}
+
+// canSeeCase は、この呼び出しが案件の詳細を見てよいかを返す。
+//
+// 「関わった案件だけ」の範囲（involved_only）でなければ、範囲の中の案件はすべて見てよい。
+// その範囲では、報告した本人か「同じです」を押した人だけ。
+func (s *Server) canSeeCase(ctx context.Context, c *caller, kase store.Case) (bool, error) {
+	if !c.involvedOnly() || (kase.ReporterRef != "" && kase.ReporterRef == c.id.person) {
+		return true, nil
+	}
+	m, err := s.ledger.InvolvedCases(ctx, c.id.person, []uint64{kase.ID})
+	if err != nil {
+		return false, err
+	}
+	return m[kase.ID], nil
+}
+
+// involvedIn は、一覧の案件のうち、見ている人が関わっている案件を返す。
+// 「関わった案件だけ」の範囲でなければ nil（すべて関わっているのと同じ扱い）。
+func (s *Server) involvedIn(ctx context.Context, c *caller, cases []store.Case) (map[uint64]bool, error) {
+	if !c.involvedOnly() {
+		return nil, nil
+	}
+	out := make(map[uint64]bool, len(cases))
+	var ask []uint64
+	for _, kase := range cases {
+		if kase.ReporterRef != "" && kase.ReporterRef == c.id.person {
+			out[kase.ID] = true
+			continue
+		}
+		ask = append(ask, kase.ID)
+	}
+	m, err := s.ledger.InvolvedCases(ctx, c.id.person, ask)
+	if err != nil {
+		return nil, err
+	}
+	for id := range m {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// listItem は一覧の 1 行。「関わった案件だけ」の範囲では、人の識別子と発生した URL を絞る。
+//
+// 報告した人の識別子は、本人の案件にだけ残す（部品が「自分の報告」を見分けるのに使う）。
+// 関わっていない案件は、担当と URL も消して、開けない印を付ける。
+func (c *caller) listItem(kase store.Case, involved bool) caseItem {
+	item := toItem(kase, false)
+	if !c.involvedOnly() {
+		return item
+	}
+	if kase.ReporterRef != c.id.person {
+		item.ReporterRef = ""
+	}
+	if !involved {
+		item.Locked = true
+		item.AssigneeRef = nil
+		item.Place.URL = ""
+	}
+	return item
 }
 
 // caseDetail は GET /v1/cases/{number} の応答。1 件ぶんの形に、返事・添付・

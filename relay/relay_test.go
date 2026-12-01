@@ -497,6 +497,53 @@ func TestIdentityWithControlChars(t *testing.T) {
 	}
 }
 
+// 読んでよい顧客は、ログインの状態から付ける。ブラウザが送ったものは捨てる。
+// 付けるものが無ければヘッダーごと付けない。カンマや改行を含む値は送らない。
+func TestReadTenants(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) {
+		c.Identify = func(*http.Request) (Identity, error) {
+			return Identity{Person: "u-1001", Tenant: "tenant_a", ReadTenants: []string{"tenant_b", " ", "tenant_c"}}, nil
+		}
+	})
+	r := httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases", nil)
+	r.Header.Set(HeaderReadTenants, "tenant_z")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	u.mu.Lock()
+	got := u.last.Header.Values(HeaderReadTenants)
+	u.mu.Unlock()
+	if len(got) != 1 || got[0] != "tenant_b,tenant_c" {
+		t.Errorf("読んでよい顧客が違う: %q", got)
+	}
+
+	// 無ければ付けない。ブラウザのものも送らない。
+	h = newRelay(t, u, nil)
+	r = httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases", nil)
+	r.Header.Set(HeaderReadTenants, "tenant_z")
+	h.ServeHTTP(httptest.NewRecorder(), r)
+	u.mu.Lock()
+	got = u.last.Header.Values(HeaderReadTenants)
+	u.mu.Unlock()
+	if len(got) != 0 {
+		t.Errorf("ブラウザの読んでよい顧客を送った: %q", got)
+	}
+
+	for _, bad := range []string{"tenant_b,tenant_z", "tenant_b\r\nX-Issuepost-Roles: operate"} {
+		before := u.hits.Load()
+		h = newRelay(t, u, func(c *Config) {
+			c.Identify = func(*http.Request) (Identity, error) {
+				return Identity{Person: "u-1001", ReadTenants: []string{bad}}, nil
+			}
+		})
+		if w := do(h, http.MethodGet, "/kaizen/v1/cases", ""); w.Code != http.StatusInternalServerError {
+			t.Errorf("%q: 送ってはいけない値で通した: %d", bad, w.Code)
+		}
+		if u.hits.Load() != before {
+			t.Errorf("%q: 台帳へ送った", bad)
+		}
+	}
+}
+
 // 設定が足りなければ口を作らない。
 func TestNewRejectsBadConfig(t *testing.T) {
 	for _, c := range []Config{

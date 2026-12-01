@@ -5,7 +5,8 @@
 // パス（/kaizen/v1/...）で送る。この口は先頭の /kaizen を外して台帳へ送り、次を付ける。
 //
 //   - Authorization: Bearer <合言葉>（アプリのサーバーの設定から。ブラウザには一度も出さない）
-//   - X-Issuepost-Person / X-Issuepost-Tenant / X-Issuepost-Roles（アプリのログインの状態から）
+//   - X-Issuepost-Person / X-Issuepost-Tenant / X-Issuepost-Roles / X-Issuepost-Read-Tenants
+//     （アプリのログインの状態から）
 //
 // **ブラウザから来た X-Issuepost-*・Authorization・Cookie は台帳へ送らない。**送るヘッダーは
 // 決まった数個だけ（並べた以外は送らない方式）。本文は読み替えない。本文に書かれた人の欄
@@ -50,6 +51,8 @@ const (
 	HeaderPerson = "X-Issuepost-Person"
 	HeaderTenant = "X-Issuepost-Tenant"
 	HeaderRoles  = "X-Issuepost-Roles"
+	// HeaderReadTenants は、その人が自分の顧客のほかに読んでよい顧客（カンマ区切り）。
+	HeaderReadTenants = "X-Issuepost-Read-Tenants"
 )
 
 // 役割。誰がどれを持つかはアプリが決める（名簿は台帳へ写さない）。
@@ -74,6 +77,10 @@ type Identity struct {
 	Tenant string
 	// Roles は approve・assign・operate の部分集合。
 	Roles []string
+	// ReadTenants は、自分の顧客のほかに読んでよい顧客。空なら自分の顧客だけ。
+	// 台帳は、一覧・詳細・添付を開く・既読・未読でだけ広げ、書くときは Tenant のまま。
+	// どれも台帳の合言葉の範囲の中でなければ、台帳が 403 を返す。
+	ReadTenants []string
 }
 
 // Config は中継の口の設定。
@@ -280,6 +287,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		for _, t := range got.ReadTenants {
+			if !headerSafe(t) || strings.Contains(t, ",") {
+				writeError(w, http.StatusInternalServerError, errIdentityInvalid)
+				return
+			}
+		}
 		id = got
 	}
 
@@ -310,6 +323,15 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out.Header.Set(HeaderTenant, t)
 		}
 		out.Header.Set(HeaderRoles, strings.Join(id.Roles, ","))
+		var reads []string
+		for _, t := range id.ReadTenants {
+			if t = strings.TrimSpace(t); t != "" {
+				reads = append(reads, t)
+			}
+		}
+		if len(reads) > 0 {
+			out.Header.Set(HeaderReadTenants, strings.Join(reads, ","))
+		}
 	}
 
 	res, err := h.client.Do(out)

@@ -331,7 +331,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
-	target, found, err := s.ledger.GetCase(r.Context(), c.filter(), number)
+	target, found, err := s.ledger.GetCase(r.Context(), c.readFilter(), number)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -342,7 +342,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
-	a, found, err := s.ledger.FindAttachment(r.Context(), c.filter(), number, id)
+	a, found, err := s.ledger.FindAttachment(r.Context(), c.readFilter(), number, id)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)

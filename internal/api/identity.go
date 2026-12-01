@@ -29,7 +29,13 @@ const (
 	HeaderPerson = "X-Issuepost-Person"
 	HeaderTenant = "X-Issuepost-Tenant"
 	HeaderRoles  = "X-Issuepost-Roles"
+	// HeaderReadTenants は、その人が読んでよい顧客（自分の顧客のほか）。カンマ区切り。
+	// 読むとき（一覧・詳細・添付・既読・未読）だけ広げ、書くときは自分の顧客のまま。
+	HeaderReadTenants = "X-Issuepost-Read-Tenants"
 )
+
+// maxReadTenants は、読んでよい顧客として受け付ける数の上限。
+const maxReadTenants = 100
 
 // 役割。設計が決めた値で、組織ごとに変わらない。誰がどの役割を持つかの名簿は
 // アプリ側に残す（設計文書 §5「承認」）。台帳はヘッダーで受け取るだけ。
@@ -53,6 +59,8 @@ type identity struct {
 	person  string
 	tenant  string
 	roles   map[string]bool
+	// readTenants は、自分の顧客のほかに読んでよい顧客（範囲の中だけ・重なりなし）。
+	readTenants []string
 }
 
 func (id identity) has(role string) bool { return id.roles[role] }
@@ -84,12 +92,45 @@ type caller struct {
 // 明示の設定で、既定では operate の人も身元の顧客に絞る。operate を顧客側の担当者に
 // 渡すアプリで、担当者が他の顧客を読めないようにするため。報告を入れるときの顧客は、
 // どちらでも身元の顧客になる（decodeCase）。
+//
+// これは**書くときの範囲**。読むときは [caller.readFilter] を使う。
 func (c *caller) filter() store.Filter {
 	f := filterFor(c.scope)
 	if c.id.present && !(c.id.has(RoleOperate) && c.scope.OperateAllTenants) {
 		f.Tenants = []string{c.id.tenant}
 	}
+	if c.involvedOnly() {
+		f.Origins = []string{originHuman}
+	}
 	return f
+}
+
+// readFilter は**読むときの範囲**（一覧・詳細・添付を開く・既読・未読）。
+//
+// 書くときの範囲（[caller.filter]）に、中継の口が X-Issuepost-Read-Tenants で渡した顧客を足す。
+// 管理者が自分の会社のほかに、許された会社の案件も読む（書くのは自分の会社だけ）アプリのため。
+// 渡す顧客は readIdentity が範囲の中であることを確かめている。
+func (c *caller) readFilter() store.Filter {
+	f := c.filter()
+	if !c.id.present || len(c.id.readTenants) == 0 || len(f.Tenants) == 0 {
+		return f
+	}
+	seen := map[string]bool{}
+	tenants := make([]string, 0, len(f.Tenants)+len(c.id.readTenants))
+	for _, t := range append(append([]string{}, f.Tenants...), c.id.readTenants...) {
+		if !seen[t] {
+			seen[t] = true
+			tenants = append(tenants, t)
+		}
+	}
+	f.Tenants = tenants
+	return f
+}
+
+// involvedOnly は、この呼び出しが「関わった案件だけ」の見せ方になるかを返す。
+// 合言葉の範囲に involved_only があり、身元があり、operate を持たない人。
+func (c *caller) involvedOnly() bool {
+	return c.id.present && c.scope.InvolvedOnly && !c.id.has(RoleOperate)
 }
 
 // require は、身元があるときだけ役割を確かめる。ヘッダーの無い呼び出しは今のまま通す。
@@ -132,15 +173,16 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 	persons := r.Header.Values(HeaderPerson)
 	tenants := r.Header.Values(HeaderTenant)
 	roles := r.Header.Values(HeaderRoles)
+	reads := r.Header.Values(HeaderReadTenants)
 
 	if len(persons) == 0 {
-		if len(tenants) > 0 || len(roles) > 0 {
+		if len(tenants) > 0 || len(roles) > 0 || len(reads) > 0 {
 			return identity{}, http.StatusBadRequest, errPersonRequired
 		}
 		return identity{}, 0, ""
 	}
 	// 同じヘッダーが 2 つあると、どちらが正か決まらない。
-	if len(persons) > 1 || len(tenants) > 1 || len(roles) > 1 {
+	if len(persons) > 1 || len(tenants) > 1 || len(roles) > 1 || len(reads) > 1 {
 		return identity{}, http.StatusBadRequest, respond.InvalidRequest
 	}
 
@@ -182,6 +224,28 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 				id.roles[role] = true
 			default:
 				// 知らない役割を黙って捨てない。綴りの違いで権限が消えたことに気づけなくなる。
+				return identity{}, http.StatusBadRequest, respond.InvalidRequest
+			}
+		}
+	}
+
+	// 読んでよい顧客。どれも範囲の中でなければ 403（顧客のヘッダーと同じ）。
+	if len(reads) == 1 {
+		seen := map[string]bool{id.tenant: true}
+		for _, part := range strings.Split(reads[0], ",") {
+			t := strings.TrimSpace(part)
+			if t == "" || seen[t] {
+				continue
+			}
+			if utf8.RuneCountInString(t) > maxRefRunes || !isPrintable(t) {
+				return identity{}, http.StatusBadRequest, respond.InvalidRequest
+			}
+			if !scope.AllowsTenant(t) {
+				return identity{}, http.StatusForbidden, errOutOfScope
+			}
+			seen[t] = true
+			id.readTenants = append(id.readTenants, t)
+			if len(id.readTenants) > maxReadTenants {
 				return identity{}, http.StatusBadRequest, respond.InvalidRequest
 			}
 		}

@@ -121,6 +121,7 @@ type Ledger interface {
 	// 人ごとの口（people.go）。顧客と人を受け取る口は、範囲を受け口で決めてから呼ぶ。
 	MarkRead(ctx context.Context, f store.Filter, number, viewer string) (found bool, err error)
 	Unread(ctx context.Context, f store.Filter, person string) ([]string, error)
+	InvolvedCases(ctx context.Context, person string, ids []uint64) (map[uint64]bool, error)
 	NotifySettings(ctx context.Context, tenant, person string) (store.NotifySettings, error)
 	SetNotifyEnabled(ctx context.Context, tenant, person string, enabled bool) error
 	SaveEndpoint(ctx context.Context, tenant, person string, e store.NewEndpoint) error

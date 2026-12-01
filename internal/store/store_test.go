@@ -127,6 +127,17 @@ func TestMatchWhere(t *testing.T) {
 	}
 }
 
+// 範囲に出どころを入れると、顧客の後ろに出どころの条件が付く。
+func TestFilterWhereOrigins(t *testing.T) {
+	q, args := Filter{Tenants: []string{"tenant_a"}, Origins: []string{"human"}}.where()
+	if q != " AND c.tenant_ref IN (?) AND c.origin IN (?)" {
+		t.Errorf("条件が違う: %q", q)
+	}
+	if len(args) != 2 || args[1] != "human" {
+		t.Errorf("値が違う: %v", args)
+	}
+}
+
 // 未読の問い合わせは、範囲の条件を 2 か所（報告した案件・同じですを押した案件）に入れる。
 func TestUnreadSQLHasScopeTwice(t *testing.T) {
 	scope, _ := Filter{Sources: []string{"app_one"}, Tenants: []string{"tenant_a"}}.where()

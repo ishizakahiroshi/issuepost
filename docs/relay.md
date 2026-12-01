@@ -23,6 +23,7 @@
 | `Authorization: Bearer <合言葉>` | アプリの合言葉。**ブラウザには一度も出さない** |
 | `X-Issuepost-Person` | 見ている人の識別子（アプリのログインの状態から） |
 | `X-Issuepost-Tenant` | その人の顧客の識別子（顧客で分かれていないアプリは付けない） |
+| `X-Issuepost-Read-Tenants` | 自分の顧客のほかに読んでよい顧客（カンマ区切り・任意）。一覧・詳細・添付を開く・既読・未読でだけ広がり、書くときは `X-Issuepost-Tenant` のまま。どれも合言葉の範囲の中でなければ 403 |
 | `X-Issuepost-Roles` | カンマ区切り。`approve`（承認できる）・`assign`（担当を変えられる）・`operate`（状態・返事を書け、添付を見られる。顧客は既定で自分の顧客だけ）の部分集合。無ければ空 |
 
 4. **ブラウザから来た `X-Issuepost-*`・`Authorization`・`Cookie` は台帳へ送らない。**
@@ -67,6 +68,14 @@
 （合言葉の範囲のすべての顧客の案件と添付を読む）。**書くのは、`operate` を運営側の人だけに付け、
 人の識別子が範囲のすべての顧客で一意なとき（例: グループで共通の社員の番号）だけにする。**
 顧客ごとに同じ識別子が別の人を指すと、既読と「自分」の見分けが混ざる。
+人ごとに読める顧客が違うアプリ（管理者は自分の会社と、許された会社を読み、書くのは自分の会社だけ）は、
+中継の口が `X-Issuepost-Read-Tenants`（Go の `Identity.ReadTenants`）で読める顧客を渡す。これも、人の識別子が
+渡す顧客のすべてで一意なときだけ使う。
+合言葉の `[[scopes]]` に `involved_only = true` を書くと、`operate` を持たない人には、関わった案件
+（報告した本人か「同じです」を押した案件）の詳細だけを返し、ほかの案件は「無い」と答える。一覧には番号・状態・
+題名だけを出して `locked` の印を付け（部品は押せない行にする）、報告した人・担当・発生した URL を出さない。
+報告した人の識別子は本人の案件にだけ残す。検知した異常は一覧にも出さない。既定では書かない（同じ顧客の人は
+どの案件の詳細も読める）。
 報告の本文の `legacy_ref`（アプリ側の元の ID）と `promised_due`（約束した期日）は、
 アプリのサーバーだけが付けるものなので、ヘッダーがある要求では 400 で断る。
 **ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
@@ -183,6 +192,7 @@ if (!$public) {                                           // 識別子に改行�
   $headers[] = 'X-Issuepost-Person: ' . $user['id'];
   if (!empty($user['tenant'])) $headers[] = 'X-Issuepost-Tenant: ' . $user['tenant'];
   $headers[] = 'X-Issuepost-Roles: ' . implode(',', $user['roles']);  // approve / assign / operate
+  if (!empty($user['read_tenants'])) $headers[] = 'X-Issuepost-Read-Tenants: ' . implode(',', $user['read_tenants']);  // 任意
 }
 $query = $_SERVER['QUERY_STRING'] ?? '';
 $ch = curl_init(LEDGER . $rest . ($query === '' ? '' : "?$query"));

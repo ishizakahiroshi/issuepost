@@ -27,6 +27,9 @@ const (
 type Filter struct {
 	Sources []string
 	Tenants []string
+	// Origins は出どころ（human・detected）を絞る。空なら絞らない。
+	// 「関わった人だけ」の範囲（involved_only）で、検知した異常を一覧に出さないのに使う。
+	Origins []string
 }
 
 // Match は一覧の絞り込み。**範囲（[Filter]）とは別に持つ。**範囲は合言葉が決めるもので、
@@ -138,6 +141,12 @@ func (f Filter) where() (string, []any) {
 	if len(f.Tenants) > 0 {
 		conds = append(conds, "c.tenant_ref IN ("+placeholders(len(f.Tenants))+")")
 		for _, v := range f.Tenants {
+			args = append(args, v)
+		}
+	}
+	if len(f.Origins) > 0 {
+		conds = append(conds, "c.origin IN ("+placeholders(len(f.Origins))+")")
+		for _, v := range f.Origins {
 			args = append(args, v)
 		}
 	}

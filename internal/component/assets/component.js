@@ -98,6 +98,7 @@
       colPeople: '同じことの人数',
       metaSep: ' ・ ',
       noAssignee: 'なし',
+      lockedNote: '詳細は、報告した人と「同じです」を押した人、運営だけが見られます',
       bodyHeading: 'くわしく',
       repliesHeading: '返事',
       repliesEmpty: '返事はまだありません。',
@@ -1501,6 +1502,15 @@
 
     function rowButton(c) {
       const statuses = view.vocab && view.vocab.statuses;
+      if (c.locked) {
+        // 開けない案件（関わった案件だけを見せる設定で、関わっていない）。押せない行にする。
+        return h('div', { class: 'issuepost-row issuepost-row-locked', 'data-number': c.number },
+          h('span', { class: 'issuepost-row-head' },
+            h('span', { class: 'issuepost-number', text: c.number }),
+            h('span', { class: 'issuepost-pill', text: labelFor(statuses, c.status) })),
+          h('span', { class: 'issuepost-row-title', text: truncateTitle(c.title, 80) }),
+          h('span', { class: 'issuepost-row-meta', text: t.lockedNote }));
+      }
       const meta = [
         t.colWaiting + ': ' + waitingLabel(view.vocab, c.status, t),
         t.colAssignee + ': ' + (c.assignee_ref ? c.assignee_ref : t.noAssignee),
