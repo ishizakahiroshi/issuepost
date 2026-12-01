@@ -2,11 +2,14 @@
 //
 // このプロセスが持つのは受け口と、その下のデータベースだけ。案件を 1 件受け取り、
 // 番号を発行して保存し、番号を返す。**送れなかったら、送ったことにしない。**
+//
+// `issuepost case show|set ...` は、同じ受け口を運営側の合言葉で呼ぶコマンド（internal/cli）。
 package main
 
 import (
 	"context"
 	"flag"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -18,10 +21,16 @@ import (
 
 	"github.com/ishizakahiroshi/issuepost/internal/api"
 	"github.com/ishizakahiroshi/issuepost/internal/blobs"
+	"github.com/ishizakahiroshi/issuepost/internal/cli"
+	"github.com/ishizakahiroshi/issuepost/internal/notify"
 	"github.com/ishizakahiroshi/issuepost/internal/store"
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "case" {
+		os.Exit(cli.Run(os.Args[2:], cli.IO{Env: os.Getenv, In: pipedStdin(), Out: os.Stdout, Err: os.Stderr}))
+	}
+
 	path := flag.String("config", "config.toml", "設定ファイル（TOML）のパス")
 	flag.Parse()
 
@@ -65,6 +74,11 @@ func main() {
 
 	srv := api.New(&cfg, st, files, logger)
 
+	// 知らせ。送るのは要求の処理とは別の流れで、送れなくても要求は成功で返す（設計文書 §8）。
+	// 中身の言葉は画面と同じ設定の日本語（[labels.ja]）。
+	notifier := notify.New(&cfg.Notify, st, func(id string) string { return cfg.Label("ja", id) }, logger, nil)
+	srv.SetNotifier(notifier)
+
 	httpSrv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           srv.Handler(),
@@ -84,6 +98,15 @@ func main() {
 		if err := httpSrv.Shutdown(shutCtx); err != nil {
 			std.Printf("停止中にエラー: %v", err)
 		}
+		// 送っている途中の知らせを待つ。待ちきれなければそのまま止まる（送れなかった分は
+		// 記録が残らないが、変更そのものは保存済み）。
+		done := make(chan struct{})
+		go func() { notifier.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-shutCtx.Done():
+			std.Printf("送っている途中の知らせを待たずに止める")
+		}
 		close(idle)
 	}()
 
@@ -94,10 +117,24 @@ func main() {
 		oplog.Int("kinds", len(cfg.Kinds.Values)),
 		oplog.Int("statuses", len(cfg.Statuses.Values)),
 		oplog.Bool("attachments", files != nil),
+		oplog.Bool("notify", cfg.Notify.Enabled),
 	)
 
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		std.Fatalf("起動できない: %v", err)
 	}
 	<-idle
+}
+
+// pipedStdin は、標準入力が端末でなければ（パイプやファイルなら）それを返す。
+// 端末なら nil。返事を渡さずに打ったコマンドが、入力を待ち続けないようにする。
+//
+// 戻り値を *os.File にしない。nil の *os.File を io.Reader に入れると nil ではなくなり、
+// 読みに行って失敗する。
+func pipedStdin() io.Reader {
+	fi, err := os.Stdin.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice != 0 {
+		return nil
+	}
+	return os.Stdin
 }
