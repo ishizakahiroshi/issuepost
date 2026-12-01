@@ -52,7 +52,7 @@ CREATE TABLE case_reads (
 -- 人ごとの受け取りの設定。行が無い人は「受け取る」。
 -- 鍵は (tenant_ref, person_ref)。同じ識別子が顧客をまたいで別の人を指すことがあるため。
 CREATE TABLE notify_prefs (
-  tenant_ref  VARCHAR(64)  COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  tenant_ref  VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
   person_ref  VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT 'アプリ側の識別子',
   enabled     TINYINT(1)   NOT NULL DEFAULT 1,
   updated_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -69,7 +69,7 @@ CREATE TABLE notify_prefs (
 --   * 画面とログには末尾だけを出す。末尾は暗号を解かずに出せるよう別の列に持つ
 --   * 登録できるのは、設定に書いたホストと完全に一致する https の宛先だけ（受け口が検査する）
 CREATE TABLE notify_endpoints (
-  tenant_ref      VARCHAR(64)  COLLATE utf8mb4_bin NOT NULL DEFAULT '',
+  tenant_ref      VARCHAR(128) COLLATE utf8mb4_bin NOT NULL DEFAULT '',
   person_ref      VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT 'アプリ側の識別子',
   url_ciphertext  VARBINARY(2048) NOT NULL COMMENT '暗号にした受け取り先',
   key_id          VARCHAR(32)  CHARACTER SET ascii COLLATE ascii_bin NOT NULL
