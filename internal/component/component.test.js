@@ -97,6 +97,45 @@ test('buildCasePayload は空の欄を送らず、くわしくが空なら件名
   assert.deepEqual(q.place, { screen_id: 's' });
 });
 
+// 部品が送る本文に、人を表す欄が 1 つも無いこと（取り決め 1。台帳は X-Issuepost-Person を使う）
+const PERSON_FIELDS = ['actor_ref', 'author_ref', 'reporter_ref', 'tenant_ref'];
+function assertNoPersonFields(body, label) {
+  const json = JSON.stringify(body);
+  for (const key of PERSON_FIELDS) {
+    assert.ok(!json.includes('"' + key + '"'), label + ' に ' + key + ' がある: ' + json);
+  }
+}
+
+test('どの本文にも actor_ref・author_ref・reporter_ref・tenant_ref が入らない', () => {
+  assertNoPersonFields(c.buildCasePayload(
+    { kind: 'bug', title: 'x', body: 'y', reporter_ref: 'u-1001', tenant_ref: 'tenant_a' },
+    { screenId: 's', reporter_ref: 'u-1001' }), 'POST /v1/cases');
+  // 呼ぶ側が人の欄を混ぜて渡しても、PATCH の本文には写らない
+  const patches = [
+    { status: 'done' },
+    { approval_state: 'approved', note: '理由' },
+    { assignee_ref: 'u-1002' },
+    { assignee_ref: null },
+    { status: 'done', actor_ref: 'u-1001', author_ref: 'u-1001', reporter_ref: 'u-1001', tenant_ref: 'tenant_a' },
+  ];
+  for (const ch of patches) assertNoPersonFields(c.buildPatchBody(ch), 'PATCH ' + JSON.stringify(ch));
+  assertNoPersonFields(c.buildReplyBody('返事です'), 'POST replies');
+  assertNoPersonFields(c.buildPeopleBody(), 'POST people');
+});
+
+test('buildPatchBody は決まった欄だけを写す', () => {
+  assert.deepEqual(c.buildPatchBody({ status: 'done', actor_ref: 'u-1001' }), { status: 'done' });
+  assert.deepEqual(c.buildPatchBody({ approval_state: 'rejected', note: '重複' }), { approval_state: 'rejected', note: '重複' });
+  // 担当は変える値そのもの。null は「担当を外す」
+  assert.deepEqual(c.buildPatchBody({ assignee_ref: 'u-1002' }), { assignee_ref: 'u-1002' });
+  assert.deepEqual(c.buildPatchBody({ assignee_ref: null }), { assignee_ref: null });
+  assert.deepEqual(c.buildPatchBody({ status: null, hold_until: '2026-12-31' }), {});
+  assert.deepEqual(c.buildPatchBody(null), {});
+  assert.deepEqual(c.buildReplyBody('ありがとうございます'), { body: 'ありがとうございます' });
+  assert.deepEqual(c.buildReplyBody(undefined), { body: '' });
+  assert.deepEqual(c.buildPeopleBody(), {});
+});
+
 test('checkImages は png・jpeg・webp を 1 枚 10MB・5 枚まで受ける', () => {
   const ok = c.checkImages([file('image/png', 10), file('image/jpeg', 20), file('image/webp', 30)], 0);
   assert.equal(ok.accepted.length, 3);

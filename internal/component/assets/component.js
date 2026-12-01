@@ -6,8 +6,9 @@
  *   <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
  *
  * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
- * **合言葉も、見ている人の識別子（reporter_ref・tenant_ref・X-Issuepost-*）も、ブラウザからは送らない。**
- * 中継の口がログインの状態から付ける（設計文書 §4）。
+ * **合言葉も、人を表す欄（reporter_ref・tenant_ref・actor_ref・author_ref）も、X-Issuepost-* の見出しも、
+ * ブラウザからは送らない。**中継の口がログインの状態から付け、台帳はそちらを使う（設計文書 §4・取り決め 1）。
+ * 本文を組む関数（buildCasePayload・buildPatchBody・buildReplyBody・buildPeopleBody）がその決まりを持つ。
  *
  * 素の JavaScript（ES2017）。外部の依存なし・ビルドなし。**利用者の文は textContent でだけ入れる。**
  * 純粋な関数は node からも読めるように module.exports へ出す（component.test.js）。
@@ -371,6 +372,33 @@
     return payload;
   }
 
+  // PATCH /v1/cases/{number} で部品が変える欄。**変えた人（actor_ref）は入れない。**
+  // 中継の口が付ける X-Issuepost-Person を台帳が使う（取り決め 1）。assignee_ref は変える値そのもの（担当）。
+  const PATCH_FIELDS = ['status', 'approval_state', 'note', 'assignee_ref'];
+
+  /** PATCH の本文。決まった欄だけを写し、人を表す欄は呼ぶ側が何を渡しても入れない。 */
+  function buildPatchBody(changes) {
+    const src = changes || {};
+    const out = {};
+    PATCH_FIELDS.forEach(function (key) {
+      if (!hasOwn(src, key)) return;
+      const v = src[key];
+      if (key === 'assignee_ref' && v === null) out[key] = null; // 担当を外す
+      else if (typeof v === 'string') out[key] = v;
+    });
+    return out;
+  }
+
+  /** POST /v1/cases/{number}/replies の本文。**書いた人（author_ref）は入れない。** */
+  function buildReplyBody(text) {
+    return { body: typeof text === 'string' ? text : '' };
+  }
+
+  /** POST /v1/cases/{number}/people の本文。足す人は中継の口が付けるので、本文は空。 */
+  function buildPeopleBody() {
+    return {};
+  }
+
   /** 貼り付けたものに文字（text/plain）があるか。 */
   function clipboardHasText(data) {
     if (!data || !data.types) return false;
@@ -541,6 +569,9 @@
     checkImages: checkImages,
     imageRejectMessage: imageRejectMessage,
     buildCasePayload: buildCasePayload,
+    buildPatchBody: buildPatchBody,
+    buildReplyBody: buildReplyBody,
+    buildPeopleBody: buildPeopleBody,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
     isEditableTarget: isEditableTarget,
@@ -1268,7 +1299,7 @@
           guard((async function () {
             if (d.busy || state.sent) return;
             action.disabled = true;
-            const r = await api('POST', casePath(c.number, 'people'), { json: {} });
+            const r = await api('POST', casePath(c.number, 'people'), { json: buildPeopleBody() });
             if (current !== d) return;
             if (!r.ok) {
               action.disabled = false;
@@ -1495,10 +1526,8 @@
       const out = [];
 
       async function patch(changes, focusKey) {
-        const body = Object.assign({}, changes);
-        if (person) body.actor_ref = person;
         lockControls(d, true);
-        const res = await api('PATCH', casePath(c.number), { json: body });
+        const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
         lockControls(d, false);
         if (current !== d) return;
         if (!res.ok) {
@@ -1566,10 +1595,8 @@
               text.focus();
               return;
             }
-            const body = { body: v };
-            if (person) body.author_ref = person;
             lockControls(d, true);
-            const res = await api('POST', casePath(c.number, 'replies'), { json: body });
+            const res = await api('POST', casePath(c.number, 'replies'), { json: buildReplyBody(v) });
             lockControls(d, false);
             if (current !== d) return;
             if (!res.ok) {
