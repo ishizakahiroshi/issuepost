@@ -60,6 +60,9 @@
 承認・保留の期限は `approve`、担当は `assign`。持っていなければ 403。
 添付は、報告した本人か `operate` を持つ人だけが足せる。本人が足せるのは 1 件につき
 `attachments.max_files` 枚までで、中身が png・jpeg・webp のものだけ（名乗った種類ではなく中身で見る）。
+添付を見られる（詳細に添付の欄が付き、実体を開ける）のも、報告した本人か `operate` を持つ人だけ。
+一覧と詳細は見ている人の顧客に絞るが、`operate` を持つ人は絞らない（合言葉の範囲のすべての顧客）。
+**`operate` は、そのアプリの運営側の人だけに付ける。**
 報告の本文の `legacy_ref`（アプリ側の元の ID）と `promised_due`（約束した期日）は、
 アプリのサーバーだけが付けるものなので、ヘッダーがある要求では 400 で断る。
 **ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
@@ -73,6 +76,7 @@
 | GET・POST | `/v1/cases` |
 | GET・PATCH | `/v1/cases/{番号}` |
 | POST | `/v1/cases/{番号}/people`・`/replies`・`/attachments`・`/reads` |
+| GET | `/v1/cases/{番号}/attachments/{id}`（id は数字だけ。添付の実体） |
 | GET | `/v1/people/me`・`/v1/people/me/unread` |
 | GET・PUT | `/v1/people/me/notify` |
 | POST | `/v1/people/me/notify/test` |
@@ -139,7 +143,7 @@ const APP_ORIGIN = 'https://app-one.example.com';         // アプリ自身の�
 const MAX_BODY = 11 * 1024 * 1024;
 $n = '[A-Za-z0-9_.-]+';
 $routes = [
-  'GET'   => "#^/v1/(component\\.(js|css)|vocab|cases|cases/$n|people/me(/unread|/notify)?)$#",
+  'GET'   => "#^/v1/(component\\.(js|css)|vocab|cases|cases/$n|cases/$n/attachments/[0-9]{1,20}|people/me(/unread|/notify)?)$#",
   'HEAD'  => '#^/v1/component\.(js|css)$#',
   'POST'  => "#^/v1/(cases|cases/$n/(people|replies|attachments|reads)|people/me/notify/test)$#",
   'PATCH' => "#^/v1/cases/$n$#",
@@ -178,12 +182,14 @@ if (!$public) {                                           // 識別子に改行�
 }
 $query = $_SERVER['QUERY_STRING'] ?? '';
 $ch = curl_init(LEDGER . $rest . ($query === '' ? '' : "?$query"));
-$etag = null;
+$back = [];                                               // 台帳から返す見出し（並べたものだけ）
 curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $headers,
   CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 30,
   CURLOPT_NOBODY => $method === 'HEAD',
-  CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$etag) {
-    if (stripos($line, 'ETag:') === 0) $etag = trim(substr($line, 5));
+  CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$back) {
+    foreach (['ETag', 'Content-Disposition', 'Content-Security-Policy'] as $h) {   // 添付を開く口の 2 つも返す
+      if (stripos($line, "$h:") === 0) $back[$h] = trim(substr($line, strlen($h) + 1));
+    }
     return strlen($line);
   }]);
 if ($body !== '') curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
@@ -193,7 +199,7 @@ if ($out === false) fail(502, 'ledger_unreachable');
 if ($status >= 300 && $status < 400 && $status !== 304) fail(502, 'ledger_unreachable');  // 転送は追わない
 http_response_code($status);
 if ($type = curl_getinfo($ch, CURLINFO_CONTENT_TYPE)) header("Content-Type: $type");
-if ($etag) header("ETag: $etag");
+foreach ($back as $h => $v) if ($v !== '' && strpbrk($v, "\r\n") === false) header("$h: $v");
 if (!$public) { header('Cache-Control: no-store'); header('Vary: Cookie'); }  // 人ごとの応答を共有キャッシュに残させない
 header('X-Content-Type-Options: nosniff');
 echo $out;

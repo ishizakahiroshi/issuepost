@@ -2,7 +2,7 @@
 //
 // **台帳は実体を持たない**（設計文書 §1）。持っているのは参照とメタだけで、
 // バイト列は外のファイル置き場（WebDAV）へ置く。この package はそこへ
-// 置く・消すの 2 つだけを行う。
+// 置く・読む・消すの 3 つだけを行う。
 //
 // **転送（リダイレクト）は追わない。**追うと、置いたつもりの先と実際の先が
 // 食い違い、後から参照を検証する手段が無くなる（設計文書 §6 の最後の節）。
@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -142,6 +143,38 @@ func (d *WebDAV) Remove(ctx context.Context, ref string) error {
 	default:
 		return fmt.Errorf("blobs: 消せなかった（%d）", res.StatusCode)
 	}
+}
+
+// Get は実体を読む。max より大きければ読まずにエラーを返す。無ければ [ErrNotFound]。
+//
+// **全体をメモリに置く。**添付は 1 件の上限（max_file_bytes）が決まっていて、置くときも
+// 全体を通している。読み出しも同じ上限で切る。
+func (d *WebDAV) Get(ctx context.Context, ref string, max int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.resolve(ref), nil)
+	if err != nil {
+		return nil, fmt.Errorf("blobs: 読む要求を作れない")
+	}
+	res, err := d.do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	switch res.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusGone:
+		return nil, ErrNotFound
+	default:
+		return nil, fmt.Errorf("blobs: 読めなかった（%d）", res.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, max+1))
+	if err != nil {
+		return nil, fmt.Errorf("blobs: 読み切れなかった")
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("blobs: 上限より大きい")
+	}
+	return data, nil
 }
 
 func (d *WebDAV) do(req *http.Request) (*http.Response, error) {

@@ -104,6 +104,7 @@
       attachmentsHeading: '添付',
       attachmentsEmpty: '添付はありません。',
       attachmentDeleted: '（消去済み）',
+      attachmentOpen: '{name} を別のタブで開く',
       notifyFailed: 'この案件の知らせを送れなかったことがあります（{n} 件）',
       me: '自分',
       actionsHeading: '操作',
@@ -275,6 +276,16 @@
     let p = '/v1/cases/' + encodeURIComponent(String(number));
     if (sub) p += '/' + sub;
     return p;
+  }
+
+  /**
+   * 添付を開く道（/v1/cases/{番号}/attachments/{id}）。id が 1〜20 桁の数字でなければ空。
+   * **台帳から来た値をそのまま道に入れない。**番号は符号にし、id は数字だけを通す。
+   */
+  function attachmentPath(number, id) {
+    const s = typeof id === 'number' ? String(id) : (typeof id === 'string' ? id : '');
+    if (!/^[0-9]{1,20}$/.test(s) || typeof number !== 'string' || number === '') return '';
+    return casePath(number, 'attachments') + '/' + s;
   }
 
   /**
@@ -634,6 +645,7 @@
     baseFromSrc: baseFromSrc,
     apiUrl: apiUrl,
     casePath: casePath,
+    attachmentPath: attachmentPath,
     requestHeaders: requestHeaders,
     requestKind: requestKind,
     truncateTitle: truncateTitle,
@@ -1629,7 +1641,17 @@
             : h('ul', { class: 'issuepost-files' }, c.attachments.map(function (a) {
               const gone = a && (a.deleted === true || !!a.deleted_at);
               const size = a ? formatBytes(a.size_bytes) : '';
-              return h('li', { text: ((a && a.filename) || '') + (size ? '（' + size + '）' : '') + (gone ? t.attachmentDeleted : '') });
+              const name = (a && typeof a.filename === 'string') ? a.filename : '';
+              const label = name + (size ? '（' + size + '）' : '') + (gone ? t.attachmentDeleted : '');
+              // 実体があるものだけ、中継の口を通して開ける（見てよい人にだけ台帳が欄を返す）。
+              const path = !gone && a ? attachmentPath(c.number, a.id) : '';
+              if (!path) return h('li', { text: label });
+              const href = apiUrl(BASE, path);
+              const isImage = DEFAULT_LIMITS.types.indexOf(a.mime) >= 0;
+              return h('li', {},
+                h('a', { class: 'issuepost-file-link', href: href, target: '_blank', rel: 'noopener noreferrer', 'aria-label': fmt(t.attachmentOpen, { name: name }) },
+                  isImage ? h('img', { class: 'issuepost-file-thumb', src: href, alt: '', loading: 'lazy' }) : null,
+                  h('span', { text: label })));
             }))));
       }
 

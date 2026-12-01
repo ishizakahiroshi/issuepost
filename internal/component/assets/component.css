@@ -731,6 +731,25 @@
 
 .issuepost .issuepost-files li {
   font-size: 14px;
+  margin: 0 0 8px;
+}
+
+.issuepost .issuepost-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ip-accent);
+  text-decoration: underline;
+}
+
+.issuepost .issuepost-file-thumb {
+  width: 96px;
+  height: 72px;
+  object-fit: cover;
+  border: 1px solid var(--ip-border);
+  border-radius: 4px;
+  background: var(--ip-surface);
+  flex: 0 0 auto;
 }
 
 .issuepost .issuepost-action {

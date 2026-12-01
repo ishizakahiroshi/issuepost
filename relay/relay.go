@@ -124,6 +124,7 @@ var routes = []route{
 	{http.MethodPost, seg("v1/cases/{n}/people"), false, false},
 	{http.MethodPost, seg("v1/cases/{n}/replies"), false, false},
 	{http.MethodPost, seg("v1/cases/{n}/attachments"), false, true},
+	{http.MethodGet, seg("v1/cases/{n}/attachments/{id}"), false, false},
 	{http.MethodPost, seg("v1/cases/{n}/reads"), false, false},
 	{http.MethodGet, seg("v1/people/me"), false, false},
 	{http.MethodGet, seg("v1/people/me/unread"), false, false},
@@ -143,7 +144,9 @@ func seg(p string) []string { return strings.Split(p, "/") }
 var forwardRequestHeaders = []string{"Content-Type", "Accept", "If-None-Match"}
 
 // forwardResponseHeaders は台帳からブラウザへ返すヘッダー。Set-Cookie などは返さない。
-var forwardResponseHeaders = []string{"Content-Type", "ETag", "Cache-Control", "Last-Modified"}
+// Content-Disposition と Content-Security-Policy は添付を開く口のため（画像は inline、
+// それ以外は attachment で保存させ、どちらもアプリの画面として動かないよう sandbox を付けて返す）。
+var forwardResponseHeaders = []string{"Content-Type", "ETag", "Cache-Control", "Last-Modified", "Content-Disposition", "Content-Security-Policy"}
 
 // エラーの語。台帳の応答と同じ形（{"ok":false,"error":"..."}）で返す。
 const (
@@ -445,6 +448,13 @@ func match(method, path string) *route {
 				}
 				continue
 			}
+			if s == "{id}" {
+				if !isAttachmentID(parts[j]) {
+					ok = false
+					break
+				}
+				continue
+			}
 			if s != parts[j] {
 				ok = false
 				break
@@ -469,6 +479,19 @@ func isCaseNumber(v string) bool {
 			continue
 		}
 		return false
+	}
+	return true
+}
+
+// isAttachmentID は添付の id の形（1〜20 桁の数字）かを見る。
+func isAttachmentID(v string) bool {
+	if v == "" || len(v) > 20 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
 	}
 	return true
 }

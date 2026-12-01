@@ -53,6 +53,35 @@ func TestPutReturnsRelativeRef(t *testing.T) {
 	}
 }
 
+// 読むときは同じ相対の位置へ行き、上限より大きいものは読み切らずにエラー。無ければ ErrNotFound。
+func TestGet(t *testing.T) {
+	var gotPath, gotMethod string
+	d, _ := newTestDAV(t, func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotMethod = r.URL.Path, r.Method
+		switch r.URL.Path {
+		case "/box/gone":
+			w.WriteHeader(http.StatusNotFound)
+		case "/box/big":
+			_, _ = w.Write([]byte(strings.Repeat("x", 11)))
+		default:
+			_, _ = w.Write([]byte("bytes"))
+		}
+	})
+	got, err := d.Get(context.Background(), "app_one-1-abc-画面.png", 10)
+	if err != nil || string(got) != "bytes" {
+		t.Fatalf("読めない: %q %v", got, err)
+	}
+	if gotMethod != http.MethodGet || gotPath != "/box/app_one-1-abc-画面.png" {
+		t.Errorf("読んだ先が違う: %s %s", gotMethod, gotPath)
+	}
+	if _, err := d.Get(context.Background(), "big", 10); err == nil {
+		t.Error("上限より大きいものを読んだ")
+	}
+	if _, err := d.Get(context.Background(), "gone", 10); !errors.Is(err, ErrNotFound) {
+		t.Errorf("無いことが伝わらない: %v", err)
+	}
+}
+
 // 消しに行って無かったことは、失敗ではなく 1 つの結果。
 func TestRemoveMissingIsNotFound(t *testing.T) {
 	d, _ := newTestDAV(t, func(w http.ResponseWriter, r *http.Request) {

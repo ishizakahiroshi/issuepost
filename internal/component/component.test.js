@@ -64,6 +64,17 @@ test('casePath は番号を 1 つの区切りとして符号化する', () => {
   assert.equal(c.apiUrl('/kaizen', c.casePath('app_one-12', 'people')), '/kaizen/v1/cases/app_one-12/people');
 });
 
+test('attachmentPath は数字の id だけを道にし、番号は符号にする', () => {
+  assert.equal(c.attachmentPath('app_one-12', '11'), '/v1/cases/app_one-12/attachments/11');
+  assert.equal(c.attachmentPath('app_one-12', 11), '/v1/cases/app_one-12/attachments/11');
+  assert.equal(c.attachmentPath('a/../b', '3'), '/v1/cases/a%2F..%2Fb/attachments/3');
+  for (const bad of ['', 'abc', '1/2', '../1', '1?x=1', '-1', '1.5', '123456789012345678901', null, undefined, {}]) {
+    assert.equal(c.attachmentPath('app_one-12', bad), '', String(bad));
+  }
+  assert.equal(c.attachmentPath('', '1'), '');
+  assert.equal(c.attachmentPath(null, '1'), '');
+});
+
 test('requestHeaders は身元の見出しを付けない', () => {
   for (const kind of ['json', 'multipart', 'none']) {
     const headers = c.requestHeaders(kind);

@@ -67,14 +67,20 @@ const blobNameRunes = 120
 // Files は添付の実体の置き場。テストで差し替えられるように口だけを取る。
 type Files interface {
 	Put(ctx context.Context, name string, data []byte) (ref string, err error)
+	Get(ctx context.Context, ref string, max int64) ([]byte, error)
 	Remove(ctx context.Context, ref string) error
 }
+
+// errAttachmentGone は、添付の行はあるが実体がもう無い（消した・期限・置き場に無い）。
+const errAttachmentGone respond.Code = "attachment_gone"
 
 // handleAttachments は /v1/cases/{number}/attachments... を振り分ける。
 func (s *Server) handleAttachments(w http.ResponseWriter, r *http.Request, number, id string) {
 	switch {
 	case id == "" && r.Method == http.MethodPost:
 		s.handleAddAttachment(w, r, number)
+	case id != "" && r.Method == http.MethodGet:
+		s.handleGetAttachment(w, r, number, id)
 	case id != "" && r.Method == http.MethodDelete:
 		s.handleRemoveAttachment(w, r, number, id)
 	default:
@@ -276,6 +282,94 @@ func (s *Server) readFilePart(r *http.Request) (data []byte, filename, mimeType 
 		}
 		return buf, name, partMime(part.Header.Get("Content-Type")), ""
 	}
+}
+
+// handleGetAttachment は添付の実体を返す（GET /v1/cases/{number}/attachments/{id}）。
+//
+// 見てよいのは、詳細の添付の欄と同じ人（報告した本人・operate・身元の無い呼び出し）だけ。
+// **見てはいけない人には「無い」と答える**（添付があることも漏らさない）。
+//
+// 返すものはアプリの画面と同じ起点から出るので、**画面として動かない形で返す**。
+// 画像（png・jpeg・webp）だけを inline にし、それ以外は保存させる。どちらも
+// nosniff と sandbox を付ける。
+func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, number, rawID string) {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
+		return
+	}
+	app := c.app
+	if s.files == nil || !s.cfg.Attachments.Configured() {
+		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
+		return
+	}
+	id, err := strconv.ParseUint(rawID, 10, 64)
+	if err != nil || id == 0 {
+		respond.Error(w, http.StatusNotFound, errNotFound)
+		return
+	}
+
+	target, found, err := s.ledger.GetCase(r.Context(), c.filter(), number)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+	if !found || !c.canSeeAttachments(target.ReporterRef) {
+		respond.Error(w, http.StatusNotFound, errNotFound)
+		return
+	}
+
+	a, found, err := s.ledger.FindAttachment(r.Context(), c.filter(), number, id)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+	if !found {
+		respond.Error(w, http.StatusNotFound, errNotFound)
+		return
+	}
+	if a.Deleted {
+		respond.Error(w, http.StatusGone, errAttachmentGone)
+		return
+	}
+
+	data, err := s.files.Get(r.Context(), a.Ref, s.cfg.Attachments.MaxFileBytes)
+	switch {
+	case errors.Is(err, blobs.ErrNotFound):
+		respond.Error(w, http.StatusGone, errAttachmentGone)
+		return
+	case err != nil:
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("op", "attach_get"), oplog.Str("error", "store_unreachable"))
+		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
+		return
+	}
+
+	contentType, disposition := "application/octet-stream", "attachment"
+	if browserImageTypes[a.Mime] && http.DetectContentType(data) == a.Mime {
+		contentType, disposition = a.Mime, "inline"
+	}
+	h := w.Header()
+	h.Set("Content-Type", contentType)
+	cd := mime.FormatMediaType(disposition, map[string]string{"filename": a.Filename})
+	if cd == "" {
+		cd = disposition // 名前が使えない文字を含むときは、名前を付けない
+	}
+	h.Set("Content-Disposition", cd)
+	h.Set("Content-Length", strconv.Itoa(len(data)))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox")
+	h.Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+
+	// **ファイル名を書かない。**
+	s.logger.Print(
+		oplog.Str("app", app.Name),
+		oplog.Str("op", "attach_get"),
+		oplog.Str("number", number),
+		oplog.Int("bytes", len(data)),
+	)
 }
 
 // handleRemoveAttachment は実体を消す。**行は残す**（設計文書 §6）。

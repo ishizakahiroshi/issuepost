@@ -181,6 +181,42 @@ func TestEmptyTenantAndRoles(t *testing.T) {
 	}
 }
 
+// 添付を開く口は、台帳が付けた Content-Disposition と Content-Security-Policy をそのまま返す。
+// Set-Cookie は返さない。人ごとの応答なので no-store。
+func TestAttachmentResponseHeaders(t *testing.T) {
+	u := newUpstream(t)
+	u.h = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", "inline; filename=a.png")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		w.Header().Set("Set-Cookie", "ledger=secret")
+		_, _ = io.WriteString(w, "png-bytes")
+	}
+	h := newRelay(t, u, nil)
+	w := do(h, http.MethodGet, "/kaizen/v1/cases/app_one-12/attachments/11", "")
+	if w.Code != http.StatusOK || w.Body.String() != "png-bytes" {
+		t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+	}
+	u.mu.Lock()
+	got := u.last.URL.Path
+	u.mu.Unlock()
+	if got != "/v1/cases/app_one-12/attachments/11" {
+		t.Errorf("送った道が違う: %s", got)
+	}
+	for k, want := range map[string]string{
+		"Content-Type":            "image/png",
+		"Content-Disposition":     "inline; filename=a.png",
+		"Content-Security-Policy": "default-src 'none'; sandbox",
+		"Cache-Control":           "no-store",
+		"X-Content-Type-Options":  "nosniff",
+		"Set-Cookie":              "",
+	} {
+		if v := w.Header().Get(k); v != want {
+			t.Errorf("%s が違う: %q（%q のはず）", k, v, want)
+		}
+	}
+}
+
 // 決まった口だけを通す。それ以外は台帳へ届かずに「無い」。
 func TestOnlyListedRoutes(t *testing.T) {
 	u := newUpstream(t)
@@ -197,6 +233,7 @@ func TestOnlyListedRoutes(t *testing.T) {
 		{http.MethodPost, "/kaizen/v1/cases/app_one-12/replies"},
 		{http.MethodPost, "/kaizen/v1/cases/app_one-12/attachments"},
 		{http.MethodPost, "/kaizen/v1/cases/app_one-12/reads"},
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/attachments/11"},
 		{http.MethodGet, "/kaizen/v1/people/me"},
 		{http.MethodGet, "/kaizen/v1/people/me/unread"},
 		{http.MethodGet, "/kaizen/v1/people/me/notify"},
@@ -221,11 +258,14 @@ func TestOnlyListedRoutes(t *testing.T) {
 		{http.MethodGet, "/kaizen/v1/people/u-1002/unread"},
 		{http.MethodGet, "/kaizen/v1/health"},
 		{http.MethodDelete, "/kaizen/v1/cases/app_one-12"},
-		{http.MethodGet, "/v1/cases"},                         // Base の外
-		{http.MethodGet, "/kaizenx/v1/cases"},                 // Base の前方一致ではない
-		{http.MethodGet, "/kaizen/v1/cases/app_one-12/../x"},  // 番号の形でない
-		{http.MethodGet, "/kaizen/v1/cases/app%2Fone-12"},     // 符号にした区切り
-		{http.MethodGet, "/kaizen/v1/cases/app_one-12/extra"}, // 一覧に無い
+		{http.MethodGet, "/v1/cases"},                                                     // Base の外
+		{http.MethodGet, "/kaizenx/v1/cases"},                                             // Base の前方一致ではない
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/../x"},                              // 番号の形でない
+		{http.MethodGet, "/kaizen/v1/cases/app%2Fone-12"},                                 // 符号にした区切り
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/extra"},                             // 一覧に無い
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/attachments/abc"},                   // 添付の id が数でない
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/attachments/123456789012345678901"}, // 21 桁
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/attachments"},                       // 一覧の口は無い
 	}
 	for _, c := range denied {
 		w := write(h, c.method, c.path, "")

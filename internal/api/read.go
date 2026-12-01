@@ -178,15 +178,35 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toDetail(c, extras))
+	d := toDetail(c, extras)
+	if !caller.canSeeAttachments(c.ReporterRef) {
+		// 添付は、報告した本人と operate の役割の人だけに見せる。ほかの人には欄ごと出さない
+		// （名前も数も出さない。画面の写しには、書いた人以外の情報が写っていることがある）。
+		d.Attachments = nil
+	}
+	respond.JSON(w, http.StatusOK, d)
+}
+
+// canSeeAttachments は、この呼び出しが案件の添付を見てよいかを返す。
+//
+// 身元の無い呼び出し（アプリのサーバー・運営の合言葉）は今までどおり見られる。
+// 身元があるときは、報告した本人か operate の役割を持つ人だけ。
+func (c *caller) canSeeAttachments(reporterRef string) bool {
+	if !c.id.present {
+		return true
+	}
+	return c.id.has(RoleOperate) || (reporterRef != "" && c.id.person == reporterRef)
 }
 
 // caseDetail は GET /v1/cases/{number} の応答。1 件ぶんの形に、返事・添付・
 // 送れなかった知らせの数を足したもの。
 type caseDetail struct {
 	caseItem
-	Replies     []replyView      `json:"replies"`
-	Attachments []attachmentView `json:"attachments"`
+	Replies []replyView `json:"replies"`
+	// Attachments は、見てよい人（報告した本人・operate・身元の無い呼び出し）にだけ付ける。
+	// ほかの人には欄ごと付けない（null ではなく、欄が無い）。
+	// 見てよい人に添付が無ければ [] を返す（「添付はありません」と出せるように）。
+	Attachments *[]attachmentView `json:"attachments,omitempty"`
 	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
 	// 数え方は store の notifyFailedSQL のとおり。
 	NotifyFailed int `json:"notify_failed"`
@@ -210,10 +230,11 @@ type attachmentView struct {
 }
 
 func toDetail(c store.Case, x store.Extras) caseDetail {
+	attachments := make([]attachmentView, 0, len(x.Attachments))
 	d := caseDetail{
 		caseItem:     toItem(c, true),
 		Replies:      make([]replyView, 0, len(x.Replies)),
-		Attachments:  make([]attachmentView, 0, len(x.Attachments)),
+		Attachments:  &attachments,
 		NotifyFailed: x.NotifyFailed,
 	}
 	for _, r := range x.Replies {
@@ -234,7 +255,7 @@ func toDetail(c store.Case, x store.Extras) caseDetail {
 			reason := a.Reason
 			v.DeletedReason = &reason
 		}
-		d.Attachments = append(d.Attachments, v)
+		attachments = append(attachments, v)
 	}
 	return d
 }

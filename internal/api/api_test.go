@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"mime/multipart"
 	"net/http"
@@ -183,6 +184,22 @@ type fakeFiles struct {
 	putErr    error
 	removed   []string
 	removeErr error
+	blobs     map[string][]byte // Get が返すもの（参照ごと）
+	gotRefs   []string
+}
+
+func (f *fakeFiles) Get(_ context.Context, ref string, max int64) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.gotRefs = append(f.gotRefs, ref)
+	b, ok := f.blobs[ref]
+	if !ok {
+		return nil, blobs.ErrNotFound
+	}
+	if int64(len(b)) > max {
+		return nil, errors.New("too large")
+	}
+	return b, nil
 }
 
 func (f *fakeFiles) Put(_ context.Context, name string, data []byte) (string, error) {

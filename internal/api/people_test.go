@@ -583,6 +583,141 @@ func TestCaseDetailShape(t *testing.T) {
 	}
 }
 
+// 添付は、報告した本人と operate の役割の人（と身元の無い呼び出し）だけに見せる。
+// ほかの人には欄ごと出さない（名前も数も出さない）。
+func TestAttachmentsVisibleOnlyToReporterAndOperate(t *testing.T) {
+	h := newHarness(t)
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person}
+	h.ledger.itemFound = true
+	h.ledger.extras = store.Extras{Attachments: []store.Attachment{{ID: 11, Filename: "a.png", Mime: "image/png", SizeBytes: 1}}}
+
+	for _, c := range []struct {
+		name    string
+		headers []string
+		want    bool
+	}{
+		{"報告した本人", []string{HeaderPerson, person, HeaderTenant, "tenant_a"}, true},
+		{"ほかの人", []string{HeaderPerson, otherPerson, HeaderTenant, "tenant_a"}, false},
+		{"ほかの人で approve と assign だけ", []string{HeaderPerson, otherPerson, HeaderTenant, "tenant_a", HeaderRoles, "approve,assign"}, false},
+		{"operate の人", []string{HeaderPerson, otherPerson, HeaderTenant, "tenant_a", HeaderRoles, "operate"}, true},
+		{"身元の無い呼び出し", nil, true},
+	} {
+		w := h.as(http.MethodGet, "/v1/cases/app_one-41", keyAppOne, "", c.headers...)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status が違う: %d (%s)", c.name, w.Code, w.Body.String())
+		}
+		body := w.Body.String()
+		if got := strings.Contains(body, `"attachments"`); got != c.want {
+			t.Errorf("%s: 添付の欄があるか = %v（%v のはず）: %s", c.name, got, c.want, body)
+		}
+		if !c.want && strings.Contains(body, "a.png") {
+			t.Errorf("%s: 添付の名前が出ている: %s", c.name, body)
+		}
+	}
+}
+
+// operate の役割の人は、身元の顧客に絞らず、合言葉の範囲のまま読む。ほかの人は身元の顧客に絞る。
+func TestOperateReadsAllTenantsInScope(t *testing.T) {
+	h := newHarnessWith(t, twoTenants(exampleTOML))
+	h.as(http.MethodGet, "/v1/cases", keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a", HeaderRoles, "operate")
+	if f := h.ledger.filterSnapshot(); len(f.Tenants) != 2 {
+		t.Errorf("operate なのに顧客を絞っている: %+v", f)
+	}
+	h.as(http.MethodGet, "/v1/cases", keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a", HeaderRoles, "approve,assign")
+	if f := h.ledger.filterSnapshot(); len(f.Tenants) != 1 || f.Tenants[0] != "tenant_a" {
+		t.Errorf("operate でないのに顧客で絞っていない: %+v", f)
+	}
+	// 報告を入れるときの顧客は、operate でも身元の顧客。
+	w := h.as(http.MethodPost, "/v1/cases", keyAppOne, `{"kind":"bug","title":"t","body":"b"}`,
+		HeaderPerson, person, HeaderTenant, "tenant_b", HeaderRoles, "operate")
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+	}
+	if _, saved := h.ledger.snapshot(); saved.TenantRef != "tenant_b" {
+		t.Errorf("報告の顧客が身元の顧客でない: %q", saved.TenantRef)
+	}
+}
+
+// 添付の実体を返す口。見てよい人だけに返し、画像だけを inline にする。
+// どれも画面として動かない形（nosniff・sandbox）で返す。
+func TestGetAttachment(t *testing.T) {
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 16)...)
+	setup := func() *harness {
+		h := newAttachHarness(t)
+		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person}
+		h.ledger.itemFound = true
+		h.ledger.attachFound = true
+		h.ledger.attachment = store.Attachment{ID: 11, Ref: "app_one-41-abc-画面.png", Filename: "画面.png", Mime: "image/png"}
+		h.files.blobs = map[string][]byte{"app_one-41-abc-画面.png": png}
+		return h
+	}
+	const path = "/v1/cases/app_one-41/attachments/11"
+
+	// 報告した本人には返す。画像なので inline。
+	h := setup()
+	w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
+	if w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), png) {
+		t.Fatalf("本人に返していない: %d", w.Code)
+	}
+	hd := w.Header()
+	if hd.Get("Content-Type") != "image/png" || !strings.HasPrefix(hd.Get("Content-Disposition"), "inline") ||
+		hd.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(hd.Get("Content-Security-Policy"), "sandbox") ||
+		hd.Get("Cache-Control") != "private, no-store" {
+		t.Errorf("見出しが違う: %v", hd)
+	}
+	if !strings.Contains(hd.Get("Content-Disposition"), "filename*=utf-8''") {
+		t.Errorf("日本語のファイル名を符号化していない: %q", hd.Get("Content-Disposition"))
+	}
+
+	// ほかの人には「無い」。置き場へも読みに行かない。
+	h = setup()
+	wantError(t, h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, otherPerson, HeaderTenant, "tenant_a"),
+		http.StatusNotFound, errNotFound)
+	if len(h.files.gotRefs) != 0 {
+		t.Error("見てはいけない人のために置き場へ読みに行った")
+	}
+
+	// operate の人には返す。
+	h = setup()
+	if w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, otherPerson, HeaderTenant, "tenant_a", HeaderRoles, "operate"); w.Code != http.StatusOK {
+		t.Errorf("operate に返していない: %d", w.Code)
+	}
+
+	// 消えた添付は 410。置き場に無いときも 410。
+	h = setup()
+	h.ledger.attachment.Deleted = true
+	wantError(t, h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a"),
+		http.StatusGone, errAttachmentGone)
+	h = setup()
+	h.files.blobs = map[string][]byte{}
+	wantError(t, h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a"),
+		http.StatusGone, errAttachmentGone)
+
+	// 画像でないもの・名乗りと中身が違うものは保存させる（inline にしない）。
+	for _, c := range []struct {
+		name string
+		mime string
+		data []byte
+	}{
+		{"html", "text/html", []byte("<html><script>alert(1)</script>")},
+		{"png を名乗る html", "image/png", []byte("<html><script>alert(1)</script>")},
+	} {
+		h = setup()
+		h.ledger.attachment.Mime = c.mime
+		h.files.blobs = map[string][]byte{"app_one-41-abc-画面.png": c.data}
+		w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/octet-stream" ||
+			!strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment") {
+			t.Errorf("%s: 画面として開ける形で返している: %d %v", c.name, w.Code, w.Header())
+		}
+	}
+
+	// id が数でなければ「無い」。
+	h = setup()
+	wantError(t, h.as(http.MethodGet, "/v1/cases/app_one-41/attachments/abc", keyAppOne, "", HeaderPerson, person),
+		http.StatusNotFound, errNotFound)
+}
+
 // 窓が受け付ける画像の数と大きさは設定から。置き場が無ければどちらも 0。
 func TestVocabAttachments(t *testing.T) {
 	var got vocabResponse
