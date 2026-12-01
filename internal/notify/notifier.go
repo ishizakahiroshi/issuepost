@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ishizakahiroshi/doorpost/oplog"
 
@@ -58,8 +59,14 @@ const (
 // maxResponseBytes は相手の応答を読む上限。知らせの応答に大きいものは要らない。
 const maxResponseBytes = 64 << 10
 
-// maxConcurrent は同時に送る流れの数。溢れたぶんは待つ（要求の処理は待たせない）。
+// maxConcurrent は同時に送る流れ（働き手）の数。
 const maxConcurrent = 8
+
+// queueSize は送るのを待てる出来事の数。**溢れたら積まずに捨て、運用ログに 1 行残す。**
+//
+// 待つ出来事ごとに流れを起こす形にすると、中継や運営側の部屋が遅い・止まっているあいだ、
+// 返事や新しい報告の数だけ流れと本文がメモリに積み上がる（500 件で約 500 MiB を実測）。
+const queueSize = 256
 
 // Store は知らせが読み書きする先。*store.Store が満たす。
 type Store interface {
@@ -100,7 +107,8 @@ type Notifier struct {
 	label  func(string) string
 	logger *oplog.Logger
 	client *http.Client
-	sem    chan struct{}
+	queue  chan Event
+	start  sync.Once
 	wg     sync.WaitGroup
 }
 
@@ -130,30 +138,53 @@ func New(cfg *Config, st Store, label func(string) string, logger *oplog.Logger,
 				return http.ErrUseLastResponse
 			},
 		},
-		sem: make(chan struct{}, maxConcurrent),
+		queue: make(chan Event, queueSize),
 	}
 }
 
-// Dispatch は知らせを送る流れを始めて、すぐ戻る。**要求の処理を待たせない。**
+// Dispatch は知らせを送る列に積んで、すぐ戻る。**要求の処理を待たせない。**
 //
 // 送れても送れなくても、呼んだ側の結果は変わらない。結果は notify_deliveries に残る。
+// 列が溢れていれば積まずに捨て、運用ログに queue_full を 1 行残す。
 func (n *Notifier) Dispatch(ev Event) {
 	if n == nil || !n.cfg.Enabled {
 		return
 	}
+	n.start.Do(func() {
+		for i := 0; i < maxConcurrent; i++ {
+			go n.work()
+		}
+	})
+	// 載せるのは先頭の maxTextRunes 文字だけ。待つあいだ本文を丸ごと持たない。
+	// 1 文字多く残すのは、組み立てるときに「切った」印（…）を付けられるように。
+	if utf8.RuneCountInString(ev.Text) > maxTextRunes {
+		ev.Text = string([]rune(ev.Text)[:maxTextRunes+1])
+	}
 	n.wg.Add(1)
-	go func() {
-		defer n.wg.Done()
-		n.sem <- struct{}{}
-		defer func() { <-n.sem }()
-		// 送る流れが落ちても、台帳そのものは落とさない。
-		defer func() {
-			if v := recover(); v != nil {
-				n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "notify_panic"))
-			}
-		}()
-		n.deliver(ev)
+	select {
+	case n.queue <- ev:
+	default:
+		n.wg.Done()
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("trigger", ev.Trigger), oplog.Str("error", "queue_full"))
+	}
+}
+
+// work は列から 1 つずつ取り出して送る。働き手は maxConcurrent 個で、増えない。
+func (n *Notifier) work() {
+	for ev := range n.queue {
+		n.deliverSafely(ev)
+	}
+}
+
+// deliverSafely は 1 つ送る。送る流れが落ちても、台帳そのものと働き手は落とさない。
+func (n *Notifier) deliverSafely(ev Event) {
+	defer n.wg.Done()
+	defer func() {
+		if v := recover(); v != nil {
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "notify_panic"))
+		}
 	}()
+	n.deliver(ev)
 }
 
 // Wait は始めた流れがすべて終わるまで待つ。止めるときとテストで使う。

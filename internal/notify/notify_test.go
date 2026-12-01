@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ishizakahiroshi/doorpost/oplog"
 
@@ -256,6 +258,80 @@ func TestDisabledAndActorAreNotSent(t *testing.T) {
 	if r := st.result(reporter, RouteRelay); r != ResultOK {
 		t.Errorf("報告した人の結果が違う: %q", r)
 	}
+}
+
+// 中継が止まっていても、待てる数を超えた出来事は積まずに捨てる。働き手は増えない。
+// 待つあいだ本文を丸ごと持たない（載せる 300 文字ぶんだけ残す）。
+func TestDispatchQueueIsBounded(t *testing.T) {
+	release := make(chan struct{})
+	var (
+		mu     sync.Mutex
+		bodies []string
+	)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var got relayRequest
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		mu.Lock()
+		bodies = append(bodies, got.Body)
+		mu.Unlock()
+		<-release
+		_, _ = io.WriteString(w, `{"ok":true,"results":[{"to":"u-1001","status":"sent"}]}`)
+	}))
+	defer relay.Close()
+
+	cfg := testConfig(t, func(c *Config) {
+		c.SendTimeoutSeconds = 30
+		c.Relays = []Relay{{Tenant: "*", URL: relay.URL + "/v1/send", Key: "synthetic-relay-key", Env: "staging"}}
+	})
+	n, logs := newTestNotifier(cfg, newFakeStore(), nil)
+
+	big := strings.Repeat("あ", 1<<18)
+	const extra = 5
+	total := queueSize + maxConcurrent + extra
+	before := runtime.NumGoroutine()
+	for i := 0; i < total; i++ {
+		n.Dispatch(Event{CaseID: 12, Trigger: TriggerReply, TriggerID: uint64(i + 1), Actor: operator, Text: big})
+	}
+	// 働き手 8 つと、その 8 本の通信（送る側と受ける側）のぶんだけ増える。
+	// 出来事ごとに流れを起こす形なら、出来事の数（269）を超えて増える。
+	if grown := runtime.NumGoroutine() - before; grown > queueSize/2 {
+		t.Errorf("出来事の数だけ流れが増えている: +%d", grown)
+	}
+	for _, ev := range drainCopy(n.queue) {
+		if utf8.RuneCountInString(ev.Text) > maxTextRunes+1 {
+			t.Fatalf("待つあいだ本文を丸ごと持っている: %d 文字", utf8.RuneCountInString(ev.Text))
+		}
+	}
+	close(release)
+	n.Wait()
+
+	dropped := strings.Count(logs.String(), "queue_full")
+	if dropped < extra || dropped > extra+maxConcurrent {
+		t.Errorf("溢れた数が違う: %d（%d〜%d のはず）", dropped, extra, extra+maxConcurrent)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != total-dropped {
+		t.Errorf("送った数が違う: %d want %d", len(bodies), total-dropped)
+	}
+	if b := bodies[0]; !strings.Contains(b, strings.Repeat("あ", maxTextRunes)+"…") || strings.Contains(b, strings.Repeat("あ", maxTextRunes+1)) {
+		t.Errorf("返事を 300 文字で切っていない: %d 文字", utf8.RuneCountInString(b))
+	}
+}
+
+// drainCopy は列に積まれているものを、取り出さずに写す（同じ数だけ取り出して戻す）。
+func drainCopy(q chan Event) []Event {
+	var out []Event
+	for i := len(q); i > 0; i-- {
+		select {
+		case ev := <-q:
+			out = append(out, ev)
+			q <- ev
+		default:
+			return out
+		}
+	}
+	return out
 }
 
 // --- 中継 ---------------------------------------------------------------------
