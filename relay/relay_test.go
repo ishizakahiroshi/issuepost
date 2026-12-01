@@ -136,6 +136,32 @@ func TestForwardsWithIdentity(t *testing.T) {
 	}
 }
 
+// 人ごとの応答は、台帳が何を付けても共有キャッシュに残させない。部品のファイルは台帳の指定のまま。
+func TestPersonalResponsesAreNotCached(t *testing.T) {
+	u := newUpstream(t)
+	u.h = func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=600")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}
+	h := newRelay(t, u, nil)
+	for _, path := range []string{"/kaizen/v1/people/me", "/kaizen/v1/people/me/notify", "/kaizen/v1/cases", "/kaizen/v1/vocab"} {
+		w := do(h, http.MethodGet, path, "")
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status が違う: %d", path, w.Code)
+		}
+		if got := w.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("%s: Cache-Control が no-store でない: %q", path, got)
+		}
+		if got := w.Header().Get("Vary"); got != "Cookie" {
+			t.Errorf("%s: Vary が Cookie でない: %q", path, got)
+		}
+	}
+	if got := do(h, http.MethodGet, "/kaizen/v1/component.js", "").Header().Get("Cache-Control"); got != "public, max-age=600" {
+		t.Errorf("部品のファイルの Cache-Control を変えている: %q", got)
+	}
+}
+
 // 顧客で分かれていないアプリは、顧客のヘッダーを付けない。役割が無ければ空。
 func TestEmptyTenantAndRoles(t *testing.T) {
 	u := newUpstream(t)

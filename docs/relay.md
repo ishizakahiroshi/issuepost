@@ -38,6 +38,16 @@
      これは `X-Issuepost-*` ではないので捨てる対象ではないが、台帳へは送らない
    - `Content-Type` が `application/json`（本文が空でもこの種類で来る）。`multipart/form-data` は
      `POST /v1/cases/{番号}/attachments` だけ。それ以外は 415
+8. **人ごとの応答に `Cache-Control: no-store` と `Vary: Cookie` を付ける**（部品のファイル 2 つ以外のすべて）。
+   台帳が何も付けなくても、アプリの前に CDN や共有キャッシュがあると、ある人の一覧や設定が別の人へ返りうる
+
+### 人の識別子は、同じ顧客のアプリのあいだで同じにする
+
+知らせの受け取りの設定（受け取るか・受け取り先）は、**アプリごとではなく、顧客と人の組で 1 つ**
+（設計文書 §8）。どのアプリの窓から設定しても、同じ人の同じ設定が変わる。
+そのため、**同じ顧客を範囲に持つアプリは、同じ人に同じ識別子を付ける**（例: どのアプリも社員番号）。
+アプリ A の `u-1001` とアプリ B の `u-1001` が別の人だと、片方の人がもう片方の人の受け取り先を
+書き換えられる。識別子をそろえられないアプリには、別の顧客の識別子を割り当てる。
 
 ### 本文は読み替えない
 
@@ -48,6 +58,10 @@
 
 ヘッダーがあるときは、台帳が役割でも止める。状態・約束した期日・返事・関連は `operate`、
 承認・保留の期限は `approve`、担当は `assign`。持っていなければ 403。
+添付は、報告した本人か `operate` を持つ人だけが足せる。本人が足せるのは 1 件につき
+`attachments.max_files` 枚までで、中身が png・jpeg・webp のものだけ（名乗った種類ではなく中身で見る）。
+報告の本文の `legacy_ref`（アプリ側の元の ID）と `promised_due`（約束した期日）は、
+アプリのサーバーだけが付けるものなので、ヘッダーがある要求では 400 で断る。
 **ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
 
 ### 通す口
@@ -177,6 +191,7 @@ if ($status >= 300 && $status < 400 && $status !== 304) fail(502, 'ledger_unreac
 http_response_code($status);
 if ($type = curl_getinfo($ch, CURLINFO_CONTENT_TYPE)) header("Content-Type: $type");
 if ($etag) header("ETag: $etag");
+if (!$public) { header('Cache-Control: no-store'); header('Vary: Cookie'); }  // 人ごとの応答を共有キャッシュに残させない
 header('X-Content-Type-Options: nosniff');
 echo $out;
 ```

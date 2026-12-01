@@ -327,6 +327,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set(name, v)
 		}
 	}
+	if !rt.public {
+		// 人ごとの応答（自分の設定・未読・一覧）は、間の共有キャッシュに残させない。
+		// 台帳が何も付けなくても、アプリの前に CDN や共有キャッシュがあると、
+		// ある人の応答が別の人へ返りうる。
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Vary", "Cookie")
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(res.StatusCode)
 	_, _ = io.Copy(w, res.Body)
