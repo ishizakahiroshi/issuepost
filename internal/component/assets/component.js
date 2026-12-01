@@ -659,7 +659,7 @@
     }
   }
 
-  // 語彙と「見ている人」は画面を開いている間 1 回だけ読む。失敗は覚えない（次に開いたとき読み直す）。
+  // 語彙は設定から来るので、画面を開いている間 1 回だけ読む。失敗は覚えない（次に開いたとき読み直す）。
   let vocabPromise = null;
   function loadVocab() {
     if (!vocabPromise) {
@@ -672,16 +672,13 @@
     return vocabPromise;
   }
 
-  let mePromise = null;
+  // 見ている人と役割は、窓を開くたびに読む。ページを読み直さずにログインし直すアプリでも、
+  // 前の人の役割や「自分の報告」を出さないため。
   function loadMe() {
-    if (!mePromise) {
-      mePromise = api('GET', '/v1/people/me').then(function (res) {
-        if (res.ok && res.data && typeof res.data === 'object') return res.data;
-        mePromise = null;
-        throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
-      });
-    }
-    return mePromise;
+    return api('GET', '/v1/people/me').then(function (res) {
+      if (res.ok && res.data && typeof res.data === 'object') return res.data;
+      throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
+    });
   }
 
   function loadUnread() {
