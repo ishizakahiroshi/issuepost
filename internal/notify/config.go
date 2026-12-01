@@ -177,6 +177,9 @@ func (c *Config) validateEndpointRules() error {
 	return nil
 }
 
+// sampleKey は config.example.toml に載せた鍵（base64 を解いた形）。この値では起動しない。
+const sampleKey = "replace-me-with-32-random-bytes!"
+
 func (c *Config) loadKeys() error {
 	c.sealers = nil
 	seen := make(map[string]bool, len(c.Keys))
@@ -192,6 +195,11 @@ func (c *Config) loadKeys() error {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k.KeyBase64))
 		if err != nil || len(raw) != keyBytes {
 			return fmt.Errorf("notify.keys[%d](%s).key_base64 が %d バイトの base64 になっていない", i, k.ID, keyBytes)
+		}
+		// 見本の設定（config.example.toml）の鍵は公開されている。写したまま動かすと、
+		// 受け取り先の URL が誰でも開ける鍵で暗号にされる。
+		if string(raw) == sampleKey {
+			return fmt.Errorf("notify.keys[%d](%s).key_base64 が見本の設定の値のまま。openssl rand -base64 32 などで作った値にする", i, k.ID)
 		}
 		block, err := aes.NewCipher(raw)
 		if err != nil {

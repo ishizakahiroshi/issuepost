@@ -1,6 +1,7 @@
 package api
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,13 +92,36 @@ func TestDecodeExample(t *testing.T) {
 	}
 }
 
-// リポジトリに置いてある雛形が、そのまま起動できる形であること。
+// リポジトリに置いてある雛形が、暗号の鍵を差し替えるだけで起動できる形であること。
 // 雛形が通らない状態で配ると、最初に触る人が設定の書き方から疑うことになる。
+//
+// **鍵だけは、雛形のままでは起動しない。**雛形の鍵は公開されているので、写したまま
+// 動かすと、受け取り先の URL が誰でも開ける鍵で暗号にされる。
 func TestExampleFileLoads(t *testing.T) {
 	path := filepath.Join("..", "..", "config.example.toml")
-	var cfg Config
-	if err := config.Load(path, &cfg); err != nil {
+	var raw Config
+	err := config.Load(path, &raw)
+	if err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") {
+		t.Fatalf("雛形の鍵のままで起動できてしまう: %v", err)
+	}
+
+	src, err := os.ReadFile(path)
+	if err != nil {
 		t.Fatalf("%s が読めない: %v", path, err)
+	}
+	const sample = `key_base64 = "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="`
+	if !strings.Contains(string(src), sample) {
+		t.Fatal("雛形の鍵の行が見つからない")
+	}
+	// 合成の 32 バイト（"synthetic-key-for-tests-only-32b"）に差し替える。
+	replaced := strings.Replace(string(src), sample, `key_base64 = "c3ludGhldGljLWtleS1mb3ItdGVzdHMtb25seS0zMmI="`, 1)
+	copyPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(copyPath, []byte(replaced), 0o600); err != nil {
+		t.Fatalf("写しを書けない: %v", err)
+	}
+	var cfg Config
+	if err := config.Load(copyPath, &cfg); err != nil {
+		t.Fatalf("鍵を差し替えた雛形が読めない: %v", err)
 	}
 	// 雛形は、案件を入れられる合言葉と、横断で見るだけの合言葉の両方を示す。
 	if s := cfg.ScopeFor("app_one"); s == nil {

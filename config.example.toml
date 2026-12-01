@@ -180,6 +180,7 @@ endpoint_text_field = "text"
 # 受け取り先を暗号にする鍵（AES-256-GCM）。**データベースと別の場所に置く。**
 # 先頭が今の鍵。入れ替えるときは新しい鍵を先頭に足し、古い鍵は残す（古い登録を読むため）。
 # 値は `openssl rand -base64 32` の出力に置き換える。下は 32 バイトの例で、実値ではない。
+# **この例の値のままでは起動しない**（公開されている鍵で暗号にしないため）。
 [[notify.keys]]
 id = "k1"
 key_base64 = "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="

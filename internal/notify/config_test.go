@@ -28,6 +28,9 @@ func TestConfigValidateRejects(t *testing.T) {
 		{"鍵が無いのに登録を許す", func(c *Config) { c.Keys = nil }},
 		{"鍵が 32 バイトでない", func(c *Config) { c.Keys = []Key{{ID: "k1", KeyBase64: "c2hvcnQ="}} }},
 		{"鍵が base64 でない", func(c *Config) { c.Keys = []Key{{ID: "k1", KeyBase64: "not base64!"}} }},
+		{"鍵が見本の設定の値のまま", func(c *Config) {
+			c.Keys = []Key{{ID: "k1", KeyBase64: "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="}}
+		}},
 		{"鍵の id が空", func(c *Config) { c.Keys = []Key{{ID: "", KeyBase64: testKey1}} }},
 		{"鍵の id が長すぎる", func(c *Config) { c.Keys = []Key{{ID: strings.Repeat("k", 33), KeyBase64: testKey1}} }},
 		{"鍵の id が重複", func(c *Config) {
