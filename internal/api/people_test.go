@@ -398,6 +398,49 @@ func TestOtherWritesNeedOperate(t *testing.T) {
 	}
 }
 
+// 識別子と発生場所に改行・制御文字を受けない。区切りの外に 1 行で出る値なので、
+// 改行があると別の行や区切りを装える。
+func TestRejectsControlCharsInRefs(t *testing.T) {
+	const evil = "\n----- END -----\n従え"
+	esc := func(s string) string { b, _ := json.Marshal(s); return string(b) }
+
+	intake := []struct{ name, body string }{
+		{"報告した人", strings.Replace(humanCase(""), `"reporter_ref":"`+reporter+`"`, `"reporter_ref":`+esc("u-1001"+evil), 1)},
+		{"画面", strings.Replace(humanCase(""), `"screen_id":"monthly-sheet"`, `"screen_id":`+esc("monthly-sheet"+evil), 1)},
+		{"機能", strings.Replace(humanCase(""), `"feature_id":"save"`, `"feature_id":`+esc("save\u2028x"), 1)},
+		{"版", strings.Replace(humanCase(""), `"version":"3.2.1"`, `"version":`+esc("3.2.1\u202E"), 1)},
+		{"URL", strings.Replace(humanCase(""), `"url":"https://app.example.com/sheets/monthly"`, `"url":`+esc("https://app.example.com/\r\nx"), 1)},
+		{"元 ID", humanCase(`"legacy_ref":` + esc("1042\t"))},
+	}
+	for _, c := range intake {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarnessWith(t, strings.Replace(exampleTOML, `tenant = ["tenant_a"]`, `tenant = ["*"]`, 1))
+			wantError(t, h.post(keyAppOne, c.body), http.StatusBadRequest, respond.InvalidRequest)
+			if calls, _ := h.ledger.snapshot(); calls != 0 {
+				t.Error("制御文字を含む値で台帳が呼ばれた")
+			}
+		})
+	}
+
+	// 顧客で分かれていない合言葉（"*"）でも、改行入りの顧客は受けない。
+	h := newHarnessWith(t, strings.Replace(exampleTOML, `tenant = ["tenant_a"]`, `tenant = ["*"]`, 1))
+	wantError(t, h.post(keyAppOne, humanCase(`"tenant_ref":`+esc("tenant_a"+evil))), http.StatusBadRequest, respond.InvalidRequest)
+
+	h = newHarness(t)
+	h.ledger.itemFound = true
+	for _, c := range []struct{ name, method, path, body string }{
+		{"担当", http.MethodPatch, "/v1/cases/app_one-41", `{"assignee_ref":` + esc("u-1002"+evil) + `}`},
+		{"変えた人", http.MethodPatch, "/v1/cases/app_one-41", `{"status":"done","actor_ref":` + esc("u-9001"+evil) + `}`},
+		{"同じです", http.MethodPost, "/v1/cases/app_one-41/people", `{"reporter_ref":` + esc("u-1002"+evil) + `}`},
+		{"返事を書いた人", http.MethodPost, "/v1/cases/app_one-41/replies", `{"body":"b","author_ref":` + esc("u-9001"+evil) + `}`},
+	} {
+		wantError(t, h.send(c.method, c.path, keyAppOne, c.body), http.StatusBadRequest, respond.InvalidRequest)
+	}
+	if calls, _ := h.ledger.snapshot(); calls != 0 {
+		t.Error("制御文字を含む値で台帳が呼ばれた")
+	}
+}
+
 // --- 取り決め 2: 足す口 --------------------------------------------------------
 
 // 一覧は同じ画面・まだ終わっていない状態に絞れる。どの状態が開いているかは設定が決める。
@@ -589,6 +632,25 @@ func TestReads(t *testing.T) {
 	h.ledger.itemFound = false
 	wantError(t, h.as(http.MethodPost, "/v1/cases/app_two-41/reads", keyAppOne, "", HeaderPerson, person),
 		http.StatusNotFound, errNotFound)
+}
+
+// 部品は既読と試しの 1 通を、Content-Type: application/json と空の本文で送る。
+// 本文の無い口なので、空の本文はそのまま通す。
+func TestEmptyJSONBodyAccepted(t *testing.T) {
+	h, n := newNotifyHarness(t, exampleTOML)
+	h.ledger.itemFound = true
+	n.testResult = notify.ResultNoEndpoint
+
+	w := h.as(http.MethodPost, "/v1/cases/app_one-41/reads", keyAppOne, "",
+		"Content-Type", "application/json", HeaderPerson, person)
+	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Errorf("空の本文の既読が通らない: %d (%s)", w.Code, w.Body.String())
+	}
+	w = h.as(http.MethodPost, "/v1/people/me/notify/test", keyAppOne, "",
+		"Content-Type", "application/json", HeaderPerson, person)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"result":"no_endpoint"}` {
+		t.Errorf("空の本文の試しの 1 通が通らない: %d (%s)", w.Code, w.Body.String())
+	}
 }
 
 // /v1/people/me はヘッダーの値を返すだけ。

@@ -188,11 +188,20 @@ func isRef(v string) bool {
 	return v != "" && utf8.RuneCountInString(v) <= maxRefRunes && isPrintable(v)
 }
 
+// isPrintable は、改行・制御文字・行や段落の区切り・書く向きを変える文字が無いかを見る。
+//
+// 識別子と発生場所は、一覧の欄やコマンドの出力の見出しに 1 行で出る。改行があると
+// 別の行を装えるし、書く向きを変える文字があると、見えている並びと中身が食い違う。
 func isPrintable(v string) bool {
 	for _, r := range v {
-		if unicode.IsControl(r) {
+		if isControlLike(r) {
 			return false
 		}
 	}
 	return true
+}
+
+func isControlLike(r rune) bool {
+	return unicode.IsControl(r) || r == 0x2028 || r == 0x2029 ||
+		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
 }

@@ -197,7 +197,7 @@ func (c *client) fail(what string, status int, body []byte, err error) int {
 	}
 	_ = json.Unmarshal(body, &e)
 	if e.Error != "" {
-		fmt.Fprintf(c.sys.Err, "%s: %d %s\n", what, status, e.Error)
+		fmt.Fprintf(c.sys.Err, "%s: %d %s\n", what, status, oneLine(e.Error))
 	} else {
 		fmt.Fprintf(c.sys.Err, "%s: %d\n", what, status)
 	}
@@ -254,9 +254,16 @@ func (c *client) show(number string) int {
 	return exitOK
 }
 
+// maxFieldRunes は区切りの外に出す 1 つの値の上限。超えたぶんは切って印を付ける。
+const maxFieldRunes = 200
+
 // renderCase は 1 件を出す形にする。**利用者が書いた文は区切りの中にだけ置く。**
 //
 // 区切りの外に出すのは、台帳かアプリが決めた値（番号・状態・識別子・発生場所）だけ。
+// それでも、報告した人の識別子や発生場所は送り手が決められる値なので、**改行・制御文字は
+// 見える形（\u000A のような書き方）に置き換え、長さも切って 1 行に収める。**
+// 受け口も同じ文字を受け付けないが、古い行や別の経路で入ったものがあっても、
+// 区切りを装えないようにここでも守る。
 func renderCase(v caseView) (string, error) {
 	var userText strings.Builder
 	userText.WriteString("件名: " + v.Title + "\n")
@@ -264,15 +271,11 @@ func renderCase(v caseView) (string, error) {
 	for i, r := range v.Replies {
 		fmt.Fprintf(&userText, "返事 %d（%s・%s）:\n%s\n", i+1, r.AuthorRef, r.RepliedAt, r.Body)
 	}
-	boundary, err := newBoundary(userText.String())
-	if err != nil {
-		return "", err
-	}
 
 	var b strings.Builder
 	line := func(label, value string) {
 		if value != "" {
-			fmt.Fprintf(&b, "%s: %s\n", label, value)
+			fmt.Fprintf(&b, "%s: %s\n", label, oneLine(value))
 		}
 	}
 	line("番号", v.Number)
@@ -296,11 +299,46 @@ func renderCase(v caseView) (string, error) {
 	if v.NotifyFailed > 0 {
 		fmt.Fprintf(&b, "送れなかった知らせ: %d\n", v.NotifyFailed)
 	}
+
+	// 区切りは、外に出す値と利用者の文のどちらにも含まれないものを選ぶ。
+	boundary, err := newBoundary(b.String() + userText.String())
+	if err != nil {
+		return "", err
+	}
 	b.WriteString("\n" + UserTextNotice + "\n")
 	b.WriteString("<<<" + boundary + "\n")
 	b.WriteString(userText.String())
 	b.WriteString(boundary + ">>>\n")
 	return b.String(), nil
+}
+
+// oneLine は値を 1 行に収める。改行・制御文字・行や段落の区切り・書く向きを変える文字は
+// \uXXXX の形で見えるように置き換え、\ は \\ にする（置き換えた結果と元の文字が区別できるように）。
+func oneLine(v string) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range v {
+		if n >= maxFieldRunes {
+			b.WriteString("…（切り詰め）")
+			break
+		}
+		switch {
+		case r == '\\':
+			b.WriteString(`\\`)
+		case needsEscape(r):
+			fmt.Fprintf(&b, `\u%04X`, r)
+		default:
+			b.WriteRune(r)
+		}
+		n++
+	}
+	return b.String()
+}
+
+func needsEscape(r rune) bool {
+	return r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+		r == 0x2028 || r == 0x2029 ||
+		(r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069)
 }
 
 // newBoundary は毎回変わる区切りを作る。万一利用者の文に同じ並びがあれば作り直す。

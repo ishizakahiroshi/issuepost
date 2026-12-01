@@ -206,7 +206,7 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, int, respond.Cod
 		}
 	}
 
-	if utf8.RuneCountInString(req.ActorRef) > maxRefRunes ||
+	if utf8.RuneCountInString(req.ActorRef) > maxRefRunes || !isPrintable(req.ActorRef) ||
 		utf8.RuneCountInString(req.Note) > maxNoteRunes {
 		return store.Changes{}, http.StatusBadRequest, respond.InvalidRequest
 	}
@@ -266,7 +266,7 @@ func (s *Server) handleAddPerson(w http.ResponseWriter, r *http.Request, number 
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}
-	if req.ReporterRef == "" || utf8.RuneCountInString(req.ReporterRef) > maxRefRunes {
+	if !isRef(req.ReporterRef) {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}
@@ -327,7 +327,7 @@ func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request, number s
 		respond.Error(w, http.StatusRequestEntityTooLarge, errBodyTooLong)
 		return
 	}
-	if req.AuthorRef == "" || utf8.RuneCountInString(req.AuthorRef) > maxRefRunes {
+	if !isRef(req.AuthorRef) {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}

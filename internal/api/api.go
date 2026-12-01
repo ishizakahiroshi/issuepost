@@ -380,6 +380,17 @@ func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, res
 		utf8.RuneCountInString(req.Place.URL) > maxURLRunes {
 		return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
 	}
+	// 識別子と発生場所に改行・制御文字を受けない。これらは区切りの外（一覧の欄・
+	// コマンドの出力の見出し）に出るので、改行があると別の行や区切りを装える。
+	// 本文と題名は人が書いた文として区切りの中に置くので、ここでは見ない。
+	for _, v := range []string{
+		req.TenantRef, req.ReporterRef, req.LegacyRef,
+		req.Place.ScreenID, req.Place.FeatureID, req.Place.Environment, req.Place.Version, req.Place.URL,
+	} {
+		if !isPrintable(v) {
+			return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
+		}
+	}
 	// 環境名は設定に登録されたものだけを受ける。
 	// 書かないことは許すが、書くなら合言葉が名乗れる環境でなければならない。
 	if req.Place.Environment != "" && !app.AllowsEnv(req.Place.Environment) {
