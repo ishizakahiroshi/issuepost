@@ -148,13 +148,24 @@ func resolveWho(r *http.Request, c *caller, ref string) (who, int, respond.Code)
 	}
 	f := filterFor(c.scope)
 	tenant := q.Get("tenant")
-	if tenant != "" {
+	if tenant == "" {
+		// 書かなければ範囲から決める（受け口の resolveTenant と同じ）。**空の顧客を黙って使わない。**
+		// 範囲が具体的な顧客だけの合言葉で空を使うと、範囲の外（顧客 ""）の人の設定に届く。
+		// 範囲に顧客が複数あるなら決められないので、書いてもらう。
+		v, ok := c.scope.DefaultTenant()
+		if !ok {
+			return who{}, http.StatusBadRequest, respond.InvalidRequest
+		}
+		tenant = v
+	} else {
 		if utf8.RuneCountInString(tenant) > maxRefRunes || !isPrintable(tenant) {
 			return who{}, http.StatusBadRequest, respond.InvalidRequest
 		}
 		if !c.scope.AllowsTenant(tenant) {
 			return who{}, http.StatusForbidden, errOutOfScope
 		}
+	}
+	if tenant != "" {
 		f.Tenants = []string{tenant}
 	}
 	return who{person: ref, tenant: tenant, roles: []string{}, filter: f}, 0, ""

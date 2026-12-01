@@ -744,6 +744,32 @@ func TestPeopleRefNeedsOperator(t *testing.T) {
 	}
 }
 
+// 運営側の合言葉でも、顧客を書かなければ範囲から決める。範囲が具体的な顧客だけなら、
+// 空の顧客（範囲の外）の人の設定に届かない。範囲に顧客が複数あれば、書いてもらう。
+func TestPeopleRefTenantDefaultsToScope(t *testing.T) {
+	const console = "app    = \"operator_console\"\nsource = [\"*\"]\ntenant = [\"*\"]"
+	if !strings.Contains(exampleTOML, console) {
+		t.Fatal("運営側の合言葉の範囲が見つからない")
+	}
+
+	h := newHarnessWith(t, strings.Replace(exampleTOML, console,
+		"app    = \"operator_console\"\nsource = [\"*\"]\ntenant = [\"tenant_a\"]", 1))
+	w := h.as(http.MethodPut, "/v1/people/u-1002/notify", keyConsole, `{"enabled":false}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+	}
+	if h.ledger.lastPersonAt[0] != "tenant_a" {
+		t.Errorf("顧客が範囲から決まっていない: %q", h.ledger.lastPersonAt[0])
+	}
+
+	h = newHarnessWith(t, strings.Replace(exampleTOML, console,
+		"app    = \"operator_console\"\nsource = [\"*\"]\ntenant = [\"tenant_a\", \"tenant_b\"]", 1))
+	wantError(t, h.as(http.MethodPut, "/v1/people/u-1002/notify", keyConsole, `{"enabled":false}`),
+		http.StatusBadRequest, respond.InvalidRequest)
+	wantError(t, h.as(http.MethodPut, "/v1/people/u-1002/notify?tenant=tenant_c", keyConsole, `{"enabled":false}`),
+		http.StatusForbidden, errOutOfScope)
+}
+
 // 知らない道は「無い」、知っている道の違う method は 405。
 func TestPeopleRouting(t *testing.T) {
 	h := newHarness(t)
