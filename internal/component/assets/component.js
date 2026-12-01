@@ -273,12 +273,33 @@
 
   /**
    * 要求の見出し。**身元の見出し（Authorization・X-Issuepost-*）は付けない。**付けるのは中継の口。
-   * multipart は Content-Type を書かない（境界の文字列はブラウザが付ける）。
+   * どの要求にも X-Requested-With: issuepost を付ける（中継の口がよそのサイトからの書き込みを断る目印。
+   * よそのサイトは事前確認なしにこの見出しを付けられない・取り決め 1）。
+   * kind が 'json' なら Content-Type: application/json。multipart は Content-Type を書かない
+   * （境界の文字列はブラウザが付ける）。
    */
   function requestHeaders(kind) {
-    const headers = { Accept: 'application/json' };
+    const headers = { Accept: 'application/json', 'X-Requested-With': 'issuepost' };
     if (kind === 'json') headers['Content-Type'] = 'application/json';
     return headers;
+  }
+
+  const ATTACHMENTS_PATH = /^\/v1\/cases\/[^/]+\/attachments$/;
+
+  /**
+   * 要求の種類を決める。中継の口は GET・HEAD 以外を、Content-Type が application/json のときだけ通す。
+   * 例外は添付の口だけで、そこは multipart/form-data。
+   *   'none'      GET・HEAD（本文も Content-Type も無い）
+   *   'json'      それ以外。本文が無い口（reads・notify/test）も Content-Type は付ける
+   *   'multipart' POST /v1/cases/{number}/attachments に FormData を送るときだけ
+   *   'invalid'   それ以外の口へ FormData を送ろうとした（送らずに止める）
+   */
+  function requestKind(method, path, isForm) {
+    const m = String(method || 'GET').toUpperCase();
+    const p = String(path || '');
+    if (isForm) return m === 'POST' && ATTACHMENTS_PATH.test(p) ? 'multipart' : 'invalid';
+    if (m === 'GET' || m === 'HEAD') return 'none';
+    return 'json';
   }
 
   /** 表示のための件名の切り方。文字（コードポイント）で数え、超えたら末尾を … にする。 */
@@ -608,6 +629,7 @@
     apiUrl: apiUrl,
     casePath: casePath,
     requestHeaders: requestHeaders,
+    requestKind: requestKind,
     truncateTitle: truncateTitle,
     unreadBadgeText: unreadBadgeText,
     limitsFrom: limitsFrom,
@@ -662,7 +684,11 @@
    */
   async function api(method, path, opts) {
     const o = opts || {};
-    const kind = o.form ? 'multipart' : (o.json !== undefined ? 'json' : 'none');
+    const kind = requestKind(method, path, !!o.form);
+    if (kind === 'invalid') {
+      // 添付の口以外へ multipart を送る経路は作らない。作ってしまったら送らずに止める
+      return { ok: false, status: 0, code: 'invalid_request', data: null, message: '' };
+    }
     const init = {
       method: method,
       headers: requestHeaders(kind),
@@ -670,8 +696,8 @@
       redirect: 'manual',
       cache: 'no-store',
     };
-    if (o.json !== undefined) init.body = JSON.stringify(o.json);
-    else if (o.form) init.body = o.form;
+    if (kind === 'json' && o.json !== undefined) init.body = JSON.stringify(o.json);
+    else if (kind === 'multipart') init.body = o.form;
 
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     let timedOut = false;

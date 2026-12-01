@@ -262,6 +262,29 @@
     return fail(405, 'invalid_request');
   }
 
+  function headerValue(headers, name) {
+    var keys = Object.keys(headers || {});
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === name.toLowerCase()) return String(headers[keys[i]]);
+    }
+    return '';
+  }
+
+  // 中継の口と同じ、よそのサイトからの書き込みの断り方（取り決め 1）。
+  // GET・HEAD 以外は X-Requested-With: issuepost と、Content-Type: application/json が要る。
+  // 添付の口だけは multipart/form-data（境界はブラウザが付けるので、部品は Content-Type を書かない）。
+  function csrfProblem(method, path, headers, body) {
+    if (method === 'GET' || method === 'HEAD') return '';
+    if (headerValue(headers, 'X-Requested-With') !== 'issuepost') return 'X-Requested-With: issuepost が無い';
+    var type = headerValue(headers, 'Content-Type').split(';')[0].trim().toLowerCase();
+    var isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+    if (/\/v1\/cases\/[^/]+\/attachments$/.test(path)) {
+      return isForm && type === '' ? '' : '添付が multipart/form-data でない';
+    }
+    if (isForm) return '添付の口以外へ multipart を送った';
+    return type === 'application/json' ? '' : 'Content-Type が application/json でない';
+  }
+
   window.fetch = function (input, init) {
     var opts = init || {};
     var method = String(opts.method || 'GET').toUpperCase();
@@ -269,10 +292,14 @@
     var headers = opts.headers || {};
     var names = Object.keys(headers);
     var leaked = names.filter(function (n) { return /^(x-issuepost-|authorization$|cookie$)/i.test(n); });
-    log(method + ' ' + url.pathname + url.search + (opts.body ? '  本文: ' + describeBody(opts.body) : '') + (leaked.length ? '  ※身元の見出しあり: ' + leaked.join(',') : ''));
+    var csrf = csrfProblem(method, url.pathname, headers, opts.body);
+    log(method + ' ' + url.pathname + url.search + (opts.body ? '  本文: ' + describeBody(opts.body) : '') +
+      (leaked.length ? '  ※身元の見出しあり: ' + leaked.join(',') : '') +
+      (csrf ? '  ※中継の口なら断る: ' + csrf : ''));
     return new Promise(function (resolve) { setTimeout(resolve, 250); }).then(function () {
       if (url.pathname.indexOf(BASE + '/v1/') !== 0) return fail(404, 'not_found');
       if (leaked.length) return fail(400, 'invalid_request');
+      if (csrf) return fail(403, 'csrf_rejected');
       return route(method, url.pathname.slice(BASE.length), url.searchParams, opts.body);
     });
   };

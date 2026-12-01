@@ -68,6 +68,40 @@ test('requestHeaders は身元の見出しを付けない', () => {
   assert.equal(c.requestHeaders('none')['Content-Type'], undefined);
 });
 
+test('requestHeaders はどの要求にも X-Requested-With: issuepost を付ける', () => {
+  for (const kind of ['json', 'multipart', 'none']) {
+    assert.equal(c.requestHeaders(kind)['X-Requested-With'], 'issuepost', kind);
+  }
+  assert.deepEqual(c.requestHeaders('json'), {
+    Accept: 'application/json',
+    'X-Requested-With': 'issuepost',
+    'Content-Type': 'application/json',
+  });
+  assert.deepEqual(c.requestHeaders('none'), { Accept: 'application/json', 'X-Requested-With': 'issuepost' });
+  assert.deepEqual(c.requestHeaders('multipart'), { Accept: 'application/json', 'X-Requested-With': 'issuepost' });
+});
+
+test('requestKind は GET 以外を JSON にし、multipart は添付の口だけに許す', () => {
+  // GET・HEAD は本文も Content-Type も無い
+  assert.equal(c.requestKind('GET', '/v1/cases', false), 'none');
+  assert.equal(c.requestKind('get', '/v1/vocab', false), 'none');
+  assert.equal(c.requestKind('HEAD', '/v1/cases', false), 'none');
+  // 本文の無い書き込み（reads・notify/test）も Content-Type: application/json にする
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'reads'), false), 'json');
+  assert.equal(c.requestKind('POST', '/v1/people/me/notify/test', false), 'json');
+  assert.equal(c.requestKind('POST', '/v1/cases', false), 'json');
+  assert.equal(c.requestKind('PATCH', c.casePath('app_one-12'), false), 'json');
+  assert.equal(c.requestKind('PUT', '/v1/people/me/notify', false), 'json');
+  // multipart は POST /v1/cases/{number}/attachments だけ
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'attachments'), true), 'multipart');
+  assert.equal(c.requestKind('POST', '/v1/cases', true), 'invalid');
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'replies'), true), 'invalid');
+  assert.equal(c.requestKind('PUT', c.casePath('app_one-12', 'attachments'), true), 'invalid');
+  assert.equal(c.requestKind('POST', '/v1/cases/a/b/attachments', true), 'invalid');
+  // 添付の口でも FormData でなければ JSON の扱い（部品は使わない）
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'attachments'), false), 'json');
+});
+
 test('buildCasePayload は reporter_ref と tenant_ref を書かない', () => {
   const p = c.buildCasePayload(
     { kind: 'bug', title: '  保存できない  ', body: '押すと先頭に戻る' },
