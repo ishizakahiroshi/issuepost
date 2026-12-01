@@ -421,6 +421,11 @@
   color: var(--ip-text);
 }
 
+/* 書きかけを戻したことの知らせ（窓の一番上） */
+.issuepost .issuepost-draft-note {
+  margin: 0 0 12px;
+}
+
 /* ---- 同じ画面の案件 ---- */
 
 .issuepost .issuepost-same {
@@ -697,6 +702,14 @@
 .issuepost .issuepost-dl dd {
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* 知らせを送れなかったことがある案件: 状態のすぐ下に 1 行 */
+.issuepost .issuepost-notify-failed {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--ip-danger);
 }
 
 .issuepost .issuepost-section {

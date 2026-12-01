@@ -329,6 +329,55 @@ test('isMine・looksLikeHttpsUrl・formatDateTime・formatBytes', () => {
   assert.equal(c.formatBytes(-1), '');
 });
 
+test('draftKey は画面 ID ごとに書きかけを分ける', () => {
+  assert.notEqual(c.draftKey('monthly-sheet'), c.draftKey('settings'));
+  assert.equal(c.draftKey('monthly-sheet'), c.draftKey('monthly-sheet'));
+  // 画面 ID の無い窓どうしは 1 つを分け合う
+  assert.equal(c.draftKey(''), c.draftKey(undefined));
+  assert.equal(c.draftKey(null), c.draftKey(''));
+  assert.notEqual(c.draftKey(''), c.draftKey('monthly-sheet'));
+});
+
+test('isDraftEmpty は書いた文・機能・画像のどれも無いときだけ空', () => {
+  assert.equal(c.isDraftEmpty(null), true);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '  ', feature: '', files: [] }), true);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '保存できない', body: '', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '押すと戻る', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '', feature: 'save', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '', files: [file('image/png', 5)] }), false);
+});
+
+test('draftActionOnClose は受け付けられたときと「やめる」だけ書きかけを捨てる', () => {
+  assert.equal(c.draftActionOnClose('cancel', false), 'discard');
+  assert.equal(c.draftActionOnClose(undefined, true), 'discard');
+  assert.equal(c.draftActionOnClose('cancel', true), 'discard');
+  // ×・Escape・別の窓を開いた・送れなかったあとに閉じた
+  assert.equal(c.draftActionOnClose(undefined, false), 'keep');
+  assert.equal(c.draftActionOnClose('escape', false), 'keep');
+  assert.equal(c.draftActionOnClose('', false), 'keep');
+});
+
+test('restorableChoice は今の選択肢にある値だけを戻す', () => {
+  assert.equal(c.restorableChoice('request', ['bug', 'request']), 'request');
+  assert.equal(c.restorableChoice('gone', ['bug', 'request']), '');
+  assert.equal(c.restorableChoice('', ['bug']), '');
+  assert.equal(c.restorableChoice(undefined, ['bug']), '');
+  assert.equal(c.restorableChoice('bug', null), '');
+});
+
+test('notifyFailedText は notify_failed が 1 以上のときだけ 1 行を返す', () => {
+  assert.equal(c.notifyFailedText({ notify_failed: 2 }, t), 'この案件の知らせを送れなかったことがあります（2 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: 1 }, t), 'この案件の知らせを送れなかったことがあります（1 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: '3' }, t), 'この案件の知らせを送れなかったことがあります（3 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: 0 }, t), '');
+  assert.equal(c.notifyFailedText({}, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: null }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: -1 }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: true }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: 'x' }, t), '');
+  assert.equal(c.notifyFailedText(null, t), '');
+});
+
 test('fmt は知らない名前を残す', () => {
   assert.equal(c.fmt('{a}-{b}', { a: 1 }), '1-{b}');
 });

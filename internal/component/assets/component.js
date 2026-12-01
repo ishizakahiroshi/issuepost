@@ -67,6 +67,7 @@
       sameLoadFailed: '同じ画面の案件を読めませんでした（報告はこのまま送れます）。',
       sameFailed: '「同じです」を記録できませんでした。',
 
+      draftRestored: '前に書きかけた内容を戻しました。「やめる」を押すと消えます。',
       sendFailed: '送れませんでした。',
       sendUnknown: '台帳から番号を受け取れませんでした。受け付けられたかどうか分からないため、受け付けたとは扱いません。一覧で確かめてから、必要ならもう一度送ってください。',
       textKept: '書いた内容はこの窓に残っています。',
@@ -103,6 +104,7 @@
       attachmentsHeading: '添付',
       attachmentsEmpty: '添付はありません。',
       attachmentDeleted: '（消去済み）',
+      notifyFailed: 'この案件の知らせを送れなかったことがあります（{n} 件）',
       me: '自分',
       actionsHeading: '操作',
       statusLabel: '状態を変える',
@@ -399,6 +401,49 @@
     return {};
   }
 
+  // ---- 書きかけ（下書き） ----
+  // 窓を閉じても書いた文と画像を失わないよう、画面ごとにページの記憶の中だけで持つ。
+  // 消すのは、案件が受け付けられたときと、本人が「やめる」を押したときだけ。
+  // ブラウザの保存領域には書かない（画像と本文を端末に残さない・送ったことにもしない）。
+
+  /** 書きかけを分ける鍵。画面 ID ごと。画面 ID が無い窓どうしは 1 つを分け合う。 */
+  function draftKey(screenId) {
+    return 'screen:' + (typeof screenId === 'string' ? screenId : '');
+  }
+
+  /** 持っておく値が無い書きかけか。種別は最初から選ばれているので数えない。 */
+  function isDraftEmpty(draft) {
+    if (!draft) return true;
+    const text = function (v) { return typeof v === 'string' && v.trim() !== ''; };
+    return !text(draft.title) && !text(draft.body) && !text(draft.feature) &&
+      !(Array.isArray(draft.files) && draft.files.length > 0);
+  }
+
+  /**
+   * 窓を閉じたときに書きかけをどうするか。
+   * 受け付けられた（sent）か「やめる」（cancel）なら 'discard'、それ以外（×・Escape・別の窓を開いた）は 'keep'。
+   */
+  function draftActionOnClose(reason, sent) {
+    if (sent) return 'discard';
+    return reason === 'cancel' ? 'discard' : 'keep';
+  }
+
+  /** 戻す値が、今の選択肢にまだあるか。無ければ空（選ばない）にする。 */
+  function restorableChoice(value, allowed) {
+    if (typeof value !== 'string' || value === '' || !Array.isArray(allowed)) return '';
+    return allowed.indexOf(value) >= 0 ? value : '';
+  }
+
+  /** 詳細に出す「知らせを送れなかった」の 1 行。notify_failed が 1 以上のときだけ。 */
+  function notifyFailedText(c, t) {
+    const v = c ? c.notify_failed : undefined;
+    let n = 0;
+    if (typeof v === 'number') n = v;
+    else if (typeof v === 'string' && /^\d+$/.test(v)) n = Number(v);
+    if (!isFinite(n) || n < 1) return '';
+    return fmt(t.notifyFailed, { n: Math.floor(n) });
+  }
+
   /** 貼り付けたものに文字（text/plain）があるか。 */
   function clipboardHasText(data) {
     if (!data || !data.types) return false;
@@ -572,6 +617,11 @@
     buildPatchBody: buildPatchBody,
     buildReplyBody: buildReplyBody,
     buildPeopleBody: buildPeopleBody,
+    draftKey: draftKey,
+    isDraftEmpty: isDraftEmpty,
+    draftActionOnClose: draftActionOnClose,
+    restorableChoice: restorableChoice,
+    notifyFailedText: notifyFailedText,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
     isEditableTarget: isEditableTarget,
@@ -765,6 +815,8 @@
   // ---------------------------------------------------------------------------
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let current = null;
+  // 書きかけ。鍵は draftKey(画面 ID)。ページの記憶の中だけに持つ
+  const drafts = new Map();
 
   function createDialog(title, variant) {
     if (current) {
@@ -958,6 +1010,10 @@
     const features = Array.isArray(o.featureIds)
       ? o.featureIds.filter(function (f) { return f && typeof f.id === 'string' && f.id !== ''; })
       : [];
+    // 同じ画面で書きかけがあれば戻す
+    const key = draftKey(o.screenId);
+    const saved = drafts.get(key) || null;
+    if (saved) state.files = saved.files.slice();
 
     // 同じ画面の、まだ終わっていない案件
     const sameHeadingId = uid('same');
@@ -1007,6 +1063,7 @@
 
     const formMsg = messageArea();
     const form = h('div', { class: 'issuepost-form' },
+      saved ? h('p', { class: 'issuepost-note issuepost-draft-note', text: t.draftRestored }) : null,
       field(t.kindLabel, kindSelect, { required: true }),
       field(t.titleLabel, titleInput, { required: true }),
       field(t.bodyLabel, bodyInput),
@@ -1014,10 +1071,39 @@
       images);
 
     const sendBtn = button(t.send, { primary: true, disabled: true });
-    const cancelBtn = button(t.cancel, { onclick: function () { closeDialog(); } });
+    // 「やめる」だけが書きかけを捨てる。×・Escape で閉じたときは持っておく
+    const cancelBtn = button(t.cancel, {
+      onclick: function () {
+        d.closeReason = 'cancel';
+        closeDialog();
+      },
+    });
 
     add(d.body, [same, form, formMsg]);
     add(d.footer, [cancelBtn, sendBtn]);
+
+    if (saved) {
+      titleInput.value = typeof saved.title === 'string' ? saved.title : '';
+      bodyInput.value = typeof saved.body === 'string' ? saved.body : '';
+      if (featureSelect) featureSelect.value = restorableChoice(saved.feature, features.map(function (f) { return f.id; }));
+    }
+
+    d.cleanups.push(function () {
+      if (draftActionOnClose(d.closeReason, state.sent) === 'discard') {
+        drafts.delete(key);
+        return;
+      }
+      const draft = {
+        // 種別の一覧が読めていないときは、前に選んでいた種別をそのまま持つ
+        kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
+        title: titleInput.value,
+        body: bodyInput.value,
+        feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
+        files: state.files.slice(),
+      };
+      if (isDraftEmpty(draft)) drafts.delete(key);
+      else drafts.set(key, draft);
+    });
 
     function renderLimits() {
       ruleEl.textContent = fmt(t.imagesRule, { mb: Math.floor(limits.maxFileBytes / (1024 * 1024)), max: limits.maxFiles });
@@ -1200,7 +1286,9 @@
         return;
       }
 
+      // 案件は受け付けられた。書きかけはここで捨てる（残すと、同じことを 2 件送らせることになる）
       state.sent = true;
+      drafts.delete(key);
       let failed = 0;
       for (let i = 0; i < state.files.length; i++) {
         showMsg(formMsg, fmt(t.sendingImages, { i: i + 1, n: state.files.length }));
@@ -1223,7 +1311,8 @@
       closeBtn.focus();
     }
 
-    renderLimits();
+    if (state.files.length > 0) renderThumbs();
+    else renderLimits();
     titleInput.focus();
 
     // 語彙（種別・状態の言葉）と、同じ画面の案件と、見ている人を並べて読む。
@@ -1237,6 +1326,8 @@
         vocab.kinds.forEach(function (k) {
           if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
         });
+        const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
+        if (wanted) kindSelect.value = wanted;
         kindSelect.disabled = false;
         sendBtn.disabled = kindSelect.options.length === 0;
         showMsg(formMsg, '');
@@ -1452,10 +1543,16 @@
       const me = view.me;
       const heading = h('h3', { class: 'issuepost-detail-title', tabindex: '-1', text: c.title });
       const place = c.place && typeof c.place === 'object' ? c.place : {};
+      // 知らせを送れなかったことがあれば、状態のすぐ下に 1 行（設計文書 受入条件 24）
+      const notifyFailed = notifyFailedText(c, t);
+      const statusCell = [
+        labelFor(vocab && vocab.statuses, c.status),
+        notifyFailed ? h('span', { class: 'issuepost-notify-failed', text: notifyFailed }) : null,
+      ];
       const rowsDl = [
         [t.colNumber, c.number],
         [t.colKind, labelFor(vocab && vocab.kinds, c.kind)],
-        [t.colStatus, labelFor(vocab && vocab.statuses, c.status)],
+        [t.colStatus, statusCell],
         [t.colApproval, labelFor(vocab && vocab.approval_states, c.approval_state)],
         [t.colWaiting, waitingLabel(vocab, c.status, t)],
         [t.colAssignee, c.assignee_ref ? c.assignee_ref : t.noAssignee],
@@ -1464,7 +1561,7 @@
       ];
       if (typeof c.people === 'number' && c.people > 0) rowsDl.push([t.colPeople, String(c.people)]);
       const dl = h('dl', { class: 'issuepost-dl' }, rowsDl.map(function (r) {
-        return [h('dt', { text: r[0] }), h('dd', { text: r[1] })];
+        return [h('dt', { text: r[0] }), h('dd', null, r[1])];
       }));
 
       const sections = [
