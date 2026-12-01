@@ -20,11 +20,22 @@ test('module.exports で純粋な関数が取れ、ブラウザの部分は走�
 test('normalizeBase は前後の空白と末尾の / を落とす', () => {
   assert.equal(c.normalizeBase('/kaizen/'), '/kaizen');
   assert.equal(c.normalizeBase(' /kaizen// '), '/kaizen');
-  assert.equal(c.normalizeBase('https://app-one.example.com/kaizen/'), 'https://app-one.example.com/kaizen');
+  assert.equal(c.normalizeBase('/apps/kaizen-box/'), '/apps/kaizen-box');
   assert.equal(c.normalizeBase(''), '');
   assert.equal(c.normalizeBase('/'), '');
   assert.equal(c.normalizeBase(null), '');
   assert.equal(c.normalizeBase(undefined), '');
+});
+
+test('normalizeBase は別のサイトや上の階層を指す場所を受けない', () => {
+  for (const bad of [
+    '//evil.example.com', '//evil.example.com/kaizen', '/\\evil.example.com', '\\\\evil.example.com',
+    'https://app-one.example.com/kaizen', 'javascript:alert(1)', 'kaizen', '/kaizen/../admin',
+    '/./kaizen', '/kaizen?x=1', '/kaizen#x', '/kai zen', '/%2F%2Fevil.example.com',
+  ]) {
+    assert.equal(c.normalizeBase(bad), '', bad);
+    assert.equal(c.apiUrl(c.normalizeBase(bad), '/v1/people/me/notify'), '/v1/people/me/notify', bad);
+  }
 });
 
 test('baseFromSrc は src の /v1/component.js より前を取る', () => {

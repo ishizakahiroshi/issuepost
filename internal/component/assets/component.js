@@ -233,11 +233,17 @@
     });
   }
 
-  /** 中継の口の場所を整える。前後の空白と末尾の / を落とす。 */
+  /**
+   * 中継の口の場所を整える。前後の空白と末尾の / を落とす。
+   * **同じサイトの中の、/ 1 つで始まるパスだけを受ける。**"//host"・"/\host"・"https://..."・
+   * "../" は別のサイトや上の階層を指せる。受けると、報告の文・画像・受け取り先の URL が
+   * よそへ送られる。受けられないものは空（このサイトの /v1/...）にする。
+   */
   function normalizeBase(base) {
     if (typeof base !== 'string') return '';
     let b = base.trim();
     while (b.length > 0 && b.charAt(b.length - 1) === '/') b = b.slice(0, -1);
+    if (b !== '' && !/^(?:\/(?!\.{1,2}(?:\/|$))[^/\\\s?#%:]+)+$/.test(b)) return '';
     return b;
   }
 
@@ -670,11 +676,18 @@
   // ここから下はブラウザだけ
   // ---------------------------------------------------------------------------
   const t = I18N.ja;
+  // 中継の口の場所は、**この部品を読み込んだ script 要素からだけ**取る。
+  // ページの中のほかの script 要素から探すと、先に差し込まれた要素で送り先を変えられる。
   const BASE = (function detectBase() {
     const own = document.currentScript;
-    const tag = own && own.hasAttribute('data-issuepost-base') ? own : document.querySelector('script[data-issuepost-base]');
-    if (tag) return normalizeBase(tag.getAttribute('data-issuepost-base'));
-    return own ? baseFromSrc(own.getAttribute('src')) : '';
+    if (!own) return '';
+    if (own.hasAttribute('data-issuepost-base')) return normalizeBase(own.getAttribute('data-issuepost-base'));
+    try {
+      const u = new URL(own.src, location.href);
+      return u.origin === location.origin ? baseFromSrc(u.pathname) : '';
+    } catch (e) {
+      return '';
+    }
   })();
 
   /**

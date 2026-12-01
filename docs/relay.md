@@ -120,6 +120,9 @@ mux.Handle("/kaizen/", h)
 <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
 ```
 
+`data-issuepost-base` は、**部品を読み込む `script` 要素そのものに**付ける（ページのほかの要素からは読まない）。
+受けるのは `/` 1 つで始まる同じサイトのパスだけで、`//host`・`https://...`・`../` は受けない。
+
 ## PHP で置く（見本）
 
 `/kaizen/` の下の要求をこのファイルへ回す（前段の書き換え規則で）。値はすべて合成。
