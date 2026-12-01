@@ -82,10 +82,11 @@ type attachmentResponse struct {
 
 // handleAddAttachment は添付を 1 件足す。
 func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
+	app := c.app
 	if s.files == nil || !s.cfg.Attachments.Configured() {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errAttachmentsOff))
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
@@ -129,7 +130,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
-	id, found, err := s.ledger.AddAttachment(r.Context(), filterFor(scope), number, store.NewAttachment{
+	id, found, err := s.ledger.AddAttachment(r.Context(), c.filter(), number, store.NewAttachment{
 		Ref:       ref,
 		Filename:  filename,
 		Mime:      mimeType,
@@ -218,8 +219,13 @@ func (s *Server) readFilePart(r *http.Request) (data []byte, filename, mimeType 
 
 // handleRemoveAttachment は実体を消す。**行は残す**（設計文書 §6）。
 func (s *Server) handleRemoveAttachment(w http.ResponseWriter, r *http.Request, number, rawID string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
+		return
+	}
+	app := c.app
+	// 実体を消すのは書き換え。身元があるなら operate の役割が要る。
+	if !s.require(w, c, RoleOperate) {
 		return
 	}
 	id, err := strconv.ParseUint(rawID, 10, 64)
@@ -228,7 +234,7 @@ func (s *Server) handleRemoveAttachment(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	a, found, err := s.ledger.FindAttachment(r.Context(), filterFor(scope), number, id)
+	a, found, err := s.ledger.FindAttachment(r.Context(), c.filter(), number, id)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)

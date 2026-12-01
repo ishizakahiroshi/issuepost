@@ -16,6 +16,7 @@ import (
 	"github.com/ishizakahiroshi/doorpost/config"
 
 	"github.com/ishizakahiroshi/issuepost/internal/blobs"
+	"github.com/ishizakahiroshi/issuepost/internal/notify"
 	"github.com/ishizakahiroshi/issuepost/internal/store"
 )
 
@@ -44,6 +45,14 @@ type Config struct {
 
 	Attachments Attachments `toml:"attachments"`
 
+	// Notify は知らせ（設計文書 §8）。**書かなければ送らない。**
+	Notify notify.Config `toml:"notify"`
+
+	// Labels は画面に出す言葉。言語ごとに、識別子 1 つにつき 1 つ（設計文書 §2）。
+	// **保存するのは識別子で、これは見せ方。**ここに無い言語・識別子は、識別子をそのまま出す
+	// （黙って別の言語へ倒さない）。
+	Labels map[string]map[string]string `toml:"labels"`
+
 	scopeByApp map[string]*Scope
 }
 
@@ -70,11 +79,28 @@ type Attachments struct {
 	// TotalLimitBytes は置き場ぜんたいの上限。
 	// **当たったら受け付けない。**古いものから押し出さない（§6）。
 	TotalLimitBytes int64 `toml:"total_limit_bytes"`
+	// MaxFiles は部品の窓が 1 回の報告に付けられる枚数。0 なら既定の 5。
+	// 部品へは GET /v1/vocab で渡す（窓の案内に使う数で、受け口は 1 件ずつ受ける）。
+	MaxFiles int `toml:"max_files"`
+}
+
+// defaultMaxFiles は 1 回の報告に付けられる枚数の既定（取り決め 4）。
+const defaultMaxFiles = 5
+
+// maxFilesPerReport は 1 回の報告に付けられる枚数。
+func (a Attachments) maxFilesPerReport() int {
+	if a.MaxFiles == 0 {
+		return defaultMaxFiles
+	}
+	return a.MaxFiles
 }
 
 func (a Attachments) validate() error {
 	if err := a.Config.Validate(); err != nil {
 		return err
+	}
+	if a.MaxFiles < 0 || a.MaxFiles > 50 {
+		return fmt.Errorf("attachments.max_files は 0〜50 にする（0 は既定の %d）", defaultMaxFiles)
 	}
 	if !a.Configured() {
 		// 置き場を書いていないなら、上限も要らない。
@@ -140,7 +166,66 @@ func (c *Config) Validate() error {
 	if err := c.Attachments.validate(); err != nil {
 		return err
 	}
+	if err := c.Notify.Validate(); err != nil {
+		return err
+	}
+	if err := c.validateLabels(); err != nil {
+		return err
+	}
 	return c.indexScopes()
+}
+
+// validateLabels は画面の言葉を検証する。
+//
+// **一覧に無い識別子の言葉は起動しない。**綴りを間違えた識別子に言葉を付けても、
+// その言葉はどこにも出ず、正しい識別子のほうは識別子のまま出る。黙って効かない設定を作らない。
+func (c *Config) validateLabels() error {
+	known := map[string]bool{}
+	for _, list := range [][]string{c.Kinds.Values, c.Statuses.Values, c.Approvals.Values} {
+		for _, v := range list {
+			known[v] = true
+		}
+	}
+	for _, v := range c.Statuses.Waiting {
+		known[v] = true
+	}
+	for lang, labels := range c.Labels {
+		if !isLangTag(lang) {
+			return fmt.Errorf("labels.%s は言語の名前として使えない", lang)
+		}
+		for id, label := range labels {
+			if !known[id] {
+				return fmt.Errorf("labels.%s に一覧に無い識別子がある: %s", lang, id)
+			}
+			if strings.TrimSpace(label) == "" {
+				return fmt.Errorf("labels.%s.%s が空", lang, id)
+			}
+		}
+	}
+	return nil
+}
+
+// Label は識別子を画面の言葉にする。設定に無ければ識別子をそのまま返す。
+func (c *Config) Label(lang, id string) string {
+	if v, ok := c.Labels[lang][id]; ok {
+		return v
+	}
+	return id
+}
+
+// isLangTag は言語の名前（ja・en・pt-BR のような形）かを見る。
+func isLangTag(v string) bool {
+	if v == "" || len(v) > 16 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		ch := v[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // indexScopes は合言葉と範囲を突き合わせ、引けるようにする。
@@ -231,6 +316,10 @@ func (s *Scope) AllowsSource(v string) bool { return allows(s.Source, v) }
 
 // AllowsTenant は顧客が範囲の中かを返す。
 func (s *Scope) AllowsTenant(v string) bool { return allows(s.Tenant, v) }
+
+// Operator は運営側の合言葉（範囲の source が "*"）かを返す。
+// 人を名指しして（/v1/people/{ref}/...）読み書きできるのは、この合言葉だけ。
+func (s *Scope) Operator() bool { return containsWildcard(s.Source) }
 
 // IntakeSource は、この合言葉で案件を入れるときの source を返す。
 //

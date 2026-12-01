@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ishizakahiroshi/doorpost/config"
 	"github.com/ishizakahiroshi/doorpost/gate"
@@ -49,10 +50,12 @@ type caseItem struct {
 	HoldUntil     string     `json:"hold_until,omitempty"`
 	ClosedAt      *time.Time `json:"closed_at,omitempty"`
 	DuplicateOf   string     `json:"duplicate_of,omitempty"`
-	LegacyRef     string     `json:"legacy_ref,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	People        int        `json:"people,omitempty"`
+	// AssigneeRef は担当。いなければ null（省かない。部品が「担当なし」を見分けられるように）。
+	AssigneeRef *string   `json:"assignee_ref"`
+	LegacyRef   string    `json:"legacy_ref,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	People      int       `json:"people,omitempty"`
 }
 
 // caseList は一覧の応答。
@@ -106,21 +109,25 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) (*config.App,
 }
 
 // handleListCases は GET /v1/cases。
+//
+// ?screen_id= で同じ画面の案件に、?open=1 で設定の statuses.open の状態に絞れる
+// （部品が窓の上に「同じことが起きていませんか」と出すのに使う）。
 func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 	started := s.now()
 
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
+	app := c.app
 
-	page, ok := decodePage(r)
+	page, match, ok := s.decodeListQuery(r)
 	if !ok {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}
 
-	cases, err := s.ledger.ListCases(r.Context(), filterFor(scope), page)
+	cases, err := s.ledger.ListCases(r.Context(), c.filter(), match, page)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -148,14 +155,14 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 
 // handleGetCase は GET /v1/cases/{number}。
 func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	caller := s.authorizeCaller(w, r)
+	if caller == nil {
 		return
 	}
 
-	c, found, err := s.ledger.GetCase(r.Context(), filterFor(scope), number)
+	c, found, err := s.ledger.GetCase(r.Context(), caller.filter(), number)
 	if err != nil {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 		return
 	}
@@ -164,37 +171,128 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		respond.Error(w, http.StatusNotFound, errNotFound)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toItem(c, true))
+	// 返事・添付・送れなかった知らせは、範囲を確かめて引いた案件にだけ付ける。
+	extras, err := s.ledger.CaseExtras(r.Context(), c.ID)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+	respond.JSON(w, http.StatusOK, toDetail(c, extras))
 }
 
-// decodePage は ?limit= と ?cursor= を読む。
+// caseDetail は GET /v1/cases/{number} の応答。1 件ぶんの形に、返事・添付・
+// 送れなかった知らせの数を足したもの。
+type caseDetail struct {
+	caseItem
+	Replies     []replyView      `json:"replies"`
+	Attachments []attachmentView `json:"attachments"`
+	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
+	// 数え方は store の notifyFailedSQL のとおり。
+	NotifyFailed int `json:"notify_failed"`
+}
+
+type replyView struct {
+	Body      string    `json:"body"`
+	AuthorRef string    `json:"author_ref"`
+	RepliedAt time.Time `json:"replied_at"`
+}
+
+// attachmentView は添付 1 件。**消えた添付も行を残し、理由と日時を見せる**（設計文書 §6）。
+// 置き場での参照は出さない。id は文字列（添付を足したときの応答と同じ）。
+type attachmentView struct {
+	ID            string     `json:"id"`
+	Filename      string     `json:"filename"`
+	Mime          string     `json:"mime"`
+	SizeBytes     uint64     `json:"size_bytes"`
+	DeletedAt     *time.Time `json:"deleted_at"`
+	DeletedReason *string    `json:"deleted_reason"`
+}
+
+func toDetail(c store.Case, x store.Extras) caseDetail {
+	d := caseDetail{
+		caseItem:     toItem(c, true),
+		Replies:      make([]replyView, 0, len(x.Replies)),
+		Attachments:  make([]attachmentView, 0, len(x.Attachments)),
+		NotifyFailed: x.NotifyFailed,
+	}
+	for _, r := range x.Replies {
+		d.Replies = append(d.Replies, replyView{Body: r.Body, AuthorRef: r.AuthorRef, RepliedAt: r.RepliedAt.UTC()})
+	}
+	for _, a := range x.Attachments {
+		v := attachmentView{
+			ID:        strconv.FormatUint(a.ID, 10),
+			Filename:  a.Filename,
+			Mime:      a.Mime,
+			SizeBytes: a.SizeBytes,
+		}
+		if a.DeletedAt != nil {
+			at := a.DeletedAt.UTC()
+			v.DeletedAt = &at
+		}
+		if a.Reason != "" {
+			reason := a.Reason
+			v.DeletedReason = &reason
+		}
+		d.Attachments = append(d.Attachments, v)
+	}
+	return d
+}
+
+// openFlag は ?open= の値。"1" で開いている状態だけ、"0" で絞らない。
+const (
+	openOnly = "1"
+	openAll  = "0"
+)
+
+// decodeListQuery は ?limit= ?cursor= ?screen_id= ?open= を読む。
 //
 // 知らない問い合わせ文字列は無視せず弾く。書いても効かないより、そこで気づけるほうがよい
 // （本文の知らないフィールドを拒否しているのと同じ考え方）。
-func decodePage(r *http.Request) (store.Page, bool) {
-	var p store.Page
+func (s *Server) decodeListQuery(r *http.Request) (store.Page, store.Match, bool) {
+	var (
+		p store.Page
+		m store.Match
+	)
 	q := r.URL.Query()
 	for key := range q {
-		if key != "limit" && key != "cursor" {
-			return p, false
+		switch key {
+		case "limit", "cursor", "screen_id", "open":
+		default:
+			return p, m, false
 		}
 	}
 	if v := q.Get("limit"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n <= 0 {
-			return p, false
+			return p, m, false
 		}
 		p.Limit = n
 	}
 	if v := q.Get("cursor"); v != "" {
 		n, err := strconv.ParseUint(v, 10, 64)
 		if err != nil || n == 0 {
-			return p, false
+			return p, m, false
 		}
 		p.Cursor = n
 	}
+	if q.Has("screen_id") {
+		v := q.Get("screen_id")
+		if v == "" || utf8.RuneCountInString(v) > maxRefRunes {
+			return p, m, false
+		}
+		m.ScreenID = v
+	}
+	switch q.Get("open") {
+	case "", openAll:
+	case openOnly:
+		// どの状態が「まだ終わっていない」かは設定が決める。台帳は語を名指ししない。
+		m.Statuses = append([]string(nil), s.cfg.Statuses.Open...)
+	default:
+		return p, m, false
+	}
 	// 上限そのものは store 側が持つ。ここで同じ数字を書くと、2 か所に同じ決まりが散る。
-	return p, true
+	return p, m, true
 }
 
 // toItem は返す形へ移す。full が false なら本文を落とす。
@@ -205,7 +303,13 @@ func toItem(c store.Case, full bool) caseItem {
 	if !full {
 		c.Body = ""
 	}
+	var assignee *string
+	if c.AssigneeRef != "" {
+		v := c.AssigneeRef
+		assignee = &v
+	}
 	return caseItem{
+		AssigneeRef:   assignee,
 		Number:        c.Number,
 		Source:        c.Source,
 		TenantRef:     c.TenantRef,
@@ -244,7 +348,7 @@ func formatDate(t *time.Time) string {
 
 // splitCasePath は /v1/cases/ の後ろを分ける。
 //
-// 返すのは番号と、その下の名前（people / replies / links / attachments）と、
+// 返すのは番号と、その下の名前（people / replies / links / attachments / reads）と、
 // さらにその下の識別子。無いところは空。
 func splitCasePath(path string) (number, sub, id string, ok bool) {
 	rest := strings.TrimPrefix(path, "/v1/cases/")
@@ -290,8 +394,8 @@ func (s *Server) handleCaseItem(w http.ResponseWriter, r *http.Request) {
 		default:
 			respond.Error(w, http.StatusMethodNotAllowed, respond.InvalidRequest)
 		}
-	case subPeople, subReplies, subLinks:
-		// この 3 つは下に識別子を持たない。/people/9 のような道は「無い」で返す。
+	case subPeople, subReplies, subLinks, subReads:
+		// この 4 つは下に識別子を持たない。/people/9 のような道は「無い」で返す。
 		if id != "" {
 			respond.Error(w, http.StatusNotFound, errNotFound)
 			return
@@ -302,6 +406,8 @@ func (s *Server) handleCaseItem(w http.ResponseWriter, r *http.Request) {
 				s.handleAddPerson(w, r, number)
 			case subReplies:
 				s.handleAddReply(w, r, number)
+			case subReads:
+				s.handleMarkRead(w, r, number)
 			default:
 				s.handleAddLink(w, r, number)
 			}

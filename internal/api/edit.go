@@ -1,9 +1,10 @@
 // 受け取ったあとの口。
 //
-//	PATCH /v1/cases/{number}           状態・承認・期限 2 本を変える
+//	PATCH /v1/cases/{number}           状態・承認・期限 2 本・担当を変える
 //	POST  /v1/cases/{number}/people    同じことに当たった人を 1 人足す
 //	POST  /v1/cases/{number}/replies   返事を足す
 //	POST  /v1/cases/{number}/links     コミット・文書・URL を足す
+//	POST  /v1/cases/{number}/reads     見た人と日時を残す（people.go）
 //
 // **案件は入れて終わりではない**（設計文書 §3）。状態が変わり、承認が下り、返事を返し、
 // 証拠がぶら下がる。口が無ければ、4 本のアプリがそれぞれ違う形で用意することになる。
@@ -12,8 +13,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -22,6 +25,7 @@ import (
 	"github.com/ishizakahiroshi/doorpost/oplog"
 	"github.com/ishizakahiroshi/doorpost/respond"
 
+	"github.com/ishizakahiroshi/issuepost/internal/notify"
 	"github.com/ishizakahiroshi/issuepost/internal/store"
 )
 
@@ -38,6 +42,7 @@ const (
 	subReplies     = "replies"
 	subLinks       = "links"
 	subAttachments = "attachments"
+	subReads       = "reads"
 )
 
 // nullable は「書かれなかった」「値が来た」「空にする（null）」の 3 つを区別する。
@@ -80,8 +85,11 @@ type patchRequest struct {
 	ApprovalState nullable `json:"approval_state"`
 	PromisedDue   nullable `json:"promised_due"`
 	HoldUntil     nullable `json:"hold_until"`
+	// AssigneeRef は担当。null で外す。
+	AssigneeRef nullable `json:"assignee_ref"`
 
 	// ActorRef は変えた人。自動で変わるもの（期限切れの繰り上げなど）では空でよい。
+	// **身元のヘッダーがあるときは捨てて、ヘッダーの人にする。**
 	ActorRef string `json:"actor_ref"`
 	// Note は理由。却下の理由などが入り、この変更で残る経緯の行すべてに付く。
 	Note string `json:"note"`
@@ -89,10 +97,11 @@ type patchRequest struct {
 
 // handlePatchCase は PATCH /v1/cases/{number}。
 func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
+	app := c.app
 
 	ch, status, code := s.decodeChanges(r)
 	if code != "" {
@@ -100,8 +109,26 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		respond.Error(w, status, code)
 		return
 	}
+	// 身元があるときの書き換えは役割で止める（取り決め 1）。
+	// 状態と約束した期日は operate、承認と保留の期限は approve、担当は assign。
+	var roles []string
+	if ch.Status != nil || ch.PromisedDue != nil {
+		roles = append(roles, RoleOperate)
+	}
+	if ch.ApprovalState != nil || ch.HoldUntil != nil {
+		roles = append(roles, RoleApprove)
+	}
+	if ch.Assignee != nil {
+		roles = append(roles, RoleAssign)
+	}
+	if !s.require(w, c, roles...) {
+		return
+	}
+	if c.id.present {
+		ch.ActorRef = c.id.person
+	}
 
-	got, found, err := s.ledger.UpdateCase(r.Context(), filterFor(scope), number, ch)
+	got, events, found, err := s.ledger.UpdateCase(r.Context(), c.filter(), number, ch)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -120,6 +147,22 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		oplog.Str("approval", got.ApprovalState),
 	)
 	respond.JSON(w, http.StatusOK, toItem(got, true))
+
+	// 状態・承認・担当が実際に変わったときだけ知らせる。期日だけの変更と、
+	// いまと同じ値を送られたとき（経緯が残らない）は知らせない。
+	if len(events) > 0 {
+		ev := notify.Event{
+			CaseID:    got.ID,
+			Trigger:   events[0].Type,
+			TriggerID: events[0].ID,
+			Actor:     ch.ActorRef,
+			Text:      ch.Note,
+		}
+		for _, e := range events {
+			ev.Changes = append(ev.Changes, notify.Change{What: e.Type, From: e.From, To: e.To})
+		}
+		s.dispatch(ev)
+	}
 }
 
 // decodeChanges は本文を読んで検証し、変更の形にする。code が空なら成功。
@@ -167,12 +210,17 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, int, respond.Cod
 		utf8.RuneCountInString(req.Note) > maxNoteRunes {
 		return store.Changes{}, http.StatusBadRequest, respond.InvalidRequest
 	}
+	// 担当を外すのは null。空文字を「外す」と読むと、書き損じた値で担当が消える。
+	if req.AssigneeRef.set && !req.AssigneeRef.null && !isRef(req.AssigneeRef.value) {
+		return store.Changes{}, http.StatusBadRequest, respond.InvalidRequest
+	}
 
 	ch := store.Changes{
 		Status:        req.Status.text(),
 		ApprovalState: req.ApprovalState.text(),
 		PromisedDue:   req.PromisedDue.text(),
 		HoldUntil:     req.HoldUntil.text(),
+		Assignee:      req.AssigneeRef.text(),
 		ActorRef:      req.ActorRef,
 		Note:          req.Note,
 	}
@@ -198,14 +246,23 @@ type personRequest struct {
 //
 // **2 件目以降の報告は、新しい案件を作らずここへ送る**（設計文書 §3）。
 // この件数が優先順位の根拠になる。
+//
+// 身元のヘッダーがあるときは、ヘッダーの人を足す（本文は無くてよく、書いてあっても捨てる）。
 func (s *Server) handleAddPerson(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
+	app := c.app
 
 	var req personRequest
-	if !decodeBody(r, &req) {
+	if c.id.present {
+		if !decodeOptionalBody(r, &req) {
+			respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
+			return
+		}
+		req.ReporterRef = c.id.person
+	} else if !decodeBody(r, &req) {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}
@@ -214,7 +271,7 @@ func (s *Server) handleAddPerson(w http.ResponseWriter, r *http.Request, number 
 		return
 	}
 
-	added, found, err := s.ledger.AddPerson(r.Context(), filterFor(scope), number, req.ReporterRef)
+	added, found, err := s.ledger.AddPerson(r.Context(), c.filter(), number, req.ReporterRef)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -242,9 +299,15 @@ type replyRequest struct {
 }
 
 // handleAddReply は返事を 1 件足す。
+//
+// 身元のヘッダーがあるときは operate の役割が要り、書いた人はヘッダーの人になる。
 func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
+		return
+	}
+	app := c.app
+	if !s.require(w, c, RoleOperate) {
 		return
 	}
 
@@ -252,6 +315,9 @@ func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request, number s
 	if !decodeBody(r, &req) {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
+	}
+	if c.id.present {
+		req.AuthorRef = c.id.person
 	}
 	if req.Body == "" {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
@@ -266,7 +332,7 @@ func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request, number s
 		return
 	}
 
-	id, found, err := s.ledger.AddReply(r.Context(), filterFor(scope), number, req.Body, req.AuthorRef)
+	id, caseID, found, err := s.ledger.AddReply(r.Context(), c.filter(), number, req.Body, req.AuthorRef)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -284,6 +350,15 @@ func (s *Server) handleAddReply(w http.ResponseWriter, r *http.Request, number s
 		oplog.Str("number", number),
 	)
 	respond.JSON(w, http.StatusCreated, map[string]uint64{"id": id})
+
+	// 届いたかどうかは知らせの側が残す（case_replies.delivered_at）。保存の成否とは分ける。
+	s.dispatch(notify.Event{
+		CaseID:    caseID,
+		Trigger:   notify.TriggerReply,
+		TriggerID: id,
+		Actor:     req.AuthorRef,
+		Text:      req.Body,
+	})
 }
 
 // linkRequest は POST /v1/cases/{number}/links の本文。
@@ -297,8 +372,13 @@ type linkRequest struct {
 // **同じものを 2 回送っても 1 行**（設計文書 §3）。ビルドの仕組みが再実行されるたびに
 // 同じコミットが積み上がると、直した証拠が読めなくなる。
 func (s *Server) handleAddLink(w http.ResponseWriter, r *http.Request, number string) {
-	app, scope := s.authorize(w, r)
-	if scope == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
+		return
+	}
+	app := c.app
+	// 関連は直した側が足すもの。身元があるなら operate の役割が要る。
+	if !s.require(w, c, RoleOperate) {
 		return
 	}
 
@@ -318,7 +398,7 @@ func (s *Server) handleAddLink(w http.ResponseWriter, r *http.Request, number st
 		return
 	}
 
-	id, added, found, err := s.ledger.AddLink(r.Context(), filterFor(scope), number, req.Type, req.Ref)
+	id, added, found, err := s.ledger.AddLink(r.Context(), c.filter(), number, req.Type, req.Ref)
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -342,6 +422,20 @@ func (s *Server) handleAddLink(w http.ResponseWriter, r *http.Request, number st
 // decodeBody は小さい本文を読む。知らないフィールドは拒否する。
 func decodeBody(r *http.Request, into any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRequestBytes))
+	dec.DisallowUnknownFields()
+	return dec.Decode(into) == nil
+}
+
+// decodeOptionalBody は、無くてもよい本文を読む。空なら何もしないで通す。
+func decodeOptionalBody(r *http.Request, into any) bool {
+	raw, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxRequestBytes))
+	if err != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	return dec.Decode(into) == nil
 }

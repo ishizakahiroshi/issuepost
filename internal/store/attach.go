@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // 消えた理由。設計が決めた値で、組織ごとに変わらない（スキーマ側も ENUM）。
@@ -44,6 +45,7 @@ type Attachment struct {
 	SizeBytes uint64
 	SHA256    string
 	Deleted   bool
+	DeletedAt *time.Time
 	Reason    string
 }
 
@@ -112,6 +114,7 @@ func (s *Store) FindAttachment(ctx context.Context, f Filter, number string, id 
 		return Attachment{}, false, fmt.Errorf("store: 添付を引けない")
 	}
 	a.Deleted = deleted.Valid
+	a.DeletedAt = timePtr(deleted)
 	a.Reason = reason.String
 	return a, true, nil
 }

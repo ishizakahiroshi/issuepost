@@ -1,4 +1,4 @@
--- issuepost — 部品と知らせのための追加（未実装・設計の段階）
+-- issuepost — 部品と知らせのための追加
 --
 -- 対象: MariaDB 10.6 以降（0001_initial.sql と同じ）
 -- 正本: docs/design.md の §1（担当・既読・受け取り設定）、§5（部品）、§8（知らせ）。
@@ -19,9 +19,19 @@ ALTER TABLE cases
     COMMENT '担当。アプリ側の識別子' AFTER duplicate_of,
   ADD KEY ix_cases_t_assignee (source, tenant_ref, assignee_ref);
 
--- 担当の移り変わりも、状態・承認と同じ追記の表に残す
+-- 担当の移り変わりも、状態・承認と同じ追記の表に残す。
+-- 担当の識別子は 128 文字まで入る（assignee_ref と同じ）ので、from_value / to_value も広げる。
+-- 0001 の VARCHAR(32) のままだと、長い識別子の担当を記録できない。
+-- 担当を外したときの to_value は空文字（列が NOT NULL のため）。担当がいなかったときの from_value は NULL。
 ALTER TABLE case_events
-  MODIFY event_type ENUM('status','approval','assignee') NOT NULL;
+  MODIFY event_type ENUM('status','approval','assignee') NOT NULL,
+  MODIFY from_value VARCHAR(128) COLLATE utf8mb4_bin NULL COMMENT '最初の 1 行は NULL',
+  MODIFY to_value   VARCHAR(128) COLLATE utf8mb4_bin NOT NULL COMMENT '担当を外したときは空文字';
+
+-- 「同じです」を押した人から案件を引く（部品の未読の数。人ごとに 60 秒おきに読み直す）。
+-- 0001 の一意キーは (case_id, reporter_ref) の順なので、人からは引けない。
+ALTER TABLE case_people
+  ADD KEY ix_case_people_ref (reporter_ref);
 
 -- 人ごとに、その案件を最後に見た日時。部品の「自分の要望の未読の数」に使う。
 -- 自分の操作では未読にしないので、比べる相手は cases.updated_at ではなく、
@@ -90,12 +100,14 @@ CREATE TABLE notify_deliveries (
   route         ENUM('relay','endpoint','operator_room') NOT NULL
                 COMMENT '中継・本人の登録・運営側の部屋のどれで送ったか',
   result        VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin NOT NULL
-                COMMENT 'ok / skipped_disabled / no_route / http_error / bad_response / timeout / network',
+                COMMENT 'ok / skipped_disabled / no_route / http_error / bad_response / timeout / network / not_allowed',
   attempted_at  DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
   PRIMARY KEY (id),
   KEY ix_notify_deliveries_case (case_id, attempted_at),
   KEY ix_notify_deliveries_failed (result, attempted_at),
+  -- 受け取りの設定の画面に「中継で送った最新の結果」を出す
+  KEY ix_notify_deliveries_person (person_ref, route, attempted_at),
 
   CONSTRAINT fk_notify_deliveries_case FOREIGN KEY (case_id) REFERENCES cases (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci

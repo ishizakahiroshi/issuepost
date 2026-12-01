@@ -130,6 +130,80 @@ initial_free = "not_required"
 hold         = "on_hold"
 
 
+# --- 画面に出す言葉 -----------------------------------------------------------
+#
+# 識別子 1 つにつき、言語ごとに 1 つ。部品は GET /v1/vocab?lang=ja でこれを引く。
+# **保存するのは識別子で、これは見せ方**（設計文書 §2）。言葉を変えても、保存された値も
+# 集計も動かない。ここに無い言語・識別子は、識別子をそのまま出す（黙って別の言語へ倒さない）。
+# 書けるのは、上の一覧（種別・状態・承認状態・誰待ち）にある識別子だけ。
+
+[labels.ja]
+bug = "不具合"
+request = "要望"
+question = "質問"
+note = "メモ"
+new = "未対応"
+investigated = "調査完了"
+in_progress = "対応中"
+done = "完成"
+wont_do = "対応しない"
+not_required = "承認不要"
+pending = "承認待ち"
+approved = "承認済み"
+rejected = "却下"
+on_hold = "保留"
+us = "こちら待ち"
+them = "相手待ち"
+none = "なし"
+
+
+# --- 知らせ -------------------------------------------------------------------
+#
+# 状態・承認・担当・返事が変わったら、報告した人と「同じです」を押した人へ知らせる
+# （設計文書 §8）。変えた本人と、受け取らない設定の人には送らない。
+# **送れなくても、変更そのものは成功で返す。**結果は notify_deliveries に 1 宛先 1 行で残る。
+# この節を書かなければ（enabled = false なら）、知らせは送らない。
+
+[notify]
+enabled = true
+# 1 回の送信の待ち時間（秒）。0 なら 10 秒。60 まで。
+send_timeout_seconds = 10
+# 中継で届かない人が自分で登録できる受け取り先。**https で、ホストが完全に一致し、
+# パスがどれかで始まるものだけ。**転送（リダイレクト）は追わない。
+# 両方を空にすると、本人の登録は受け付けない（空は「全部」ではない）。
+endpoint_allowed_hosts = ["chat.example.com"]
+endpoint_path_prefixes = ["/api/webhook/"]
+# 受け取り先へ送る欄の名前（application/x-www-form-urlencoded）。
+endpoint_title_field = "title"
+endpoint_text_field = "text"
+
+# 受け取り先を暗号にする鍵（AES-256-GCM）。**データベースと別の場所に置く。**
+# 先頭が今の鍵。入れ替えるときは新しい鍵を先頭に足し、古い鍵は残す（古い登録を読むため）。
+# 値は `openssl rand -base64 32` の出力に置き換える。下は 32 バイトの例で、実値ではない。
+[[notify.keys]]
+id = "k1"
+key_base64 = "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="
+
+# 中継。人の識別子を渡すと、中継がチャットの宛先を引いて送る。顧客（tenant）ごとに 1 つ、
+# "*" は全部。中継で届かなかった人だけ、本人の登録へ回す。
+[[notify.relays]]
+tenant = "tenant_a"            # "*" は全部
+url = "https://relay.example.com/v1/send"
+# 中継の合言葉。実値はここへ直接書かず、運用者の秘密管理から取り出して置く。
+key = "replace-me-with-the-relay-key"
+env = "本番"
+
+# 新しい人の報告を知らせる運営側の部屋。書かなければ送らない。
+[notify.operator_room]
+url = "https://chat.example.com/api/webhook/room-token"
+
+# 知らせに載せる「開く先」。アプリ（source）ごとに 1 つ。{number} が案件番号になる。
+# 書かなければ、そのアプリの知らせには開く先を載せない。
+[[notify.case_urls]]
+source = "app_one"
+template = "https://app-one.example.com/kaizen#{number}"
+
+
 # --- 添付の置き場 -------------------------------------------------------------
 #
 # **台帳は実体を持たない。**参照とメタだけを持ち、バイト列は外のファイル置き場
@@ -150,3 +224,5 @@ hold         = "on_hold"
 # max_file_bytes = 26214400
 # # 置き場ぜんたいの上限。**当たったら受け付けない**（古いものから押し出さない）。
 # total_limit_bytes = 53687091200
+# # 部品の窓が 1 回の報告に付けられる枚数。0 なら 5。部品へは GET /v1/vocab で渡す。
+# max_files = 5

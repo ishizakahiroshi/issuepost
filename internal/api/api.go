@@ -3,6 +3,9 @@
 //	POST /v1/cases     案件を 1 件入れる。番号を返す
 //	GET  /v1/health    生きているか
 //
+// 部品（設計文書 §5）と知らせ（§8）のための口は people.go・vocab.go・assets.go にある。
+// 中継の口が付ける身元のヘッダーの読み方は identity.go。
+//
 // **受け口は 1 本**（設計文書 §3）。人の報告も、アプリが検知した異常も同じ口で受ける。
 // 出どころは送る項目（origin）であって、別の URL ではない。分けると取り決めが 2 本になり、
 // 検査も 2 か所になり、片方だけ直して食い違う余地が常に残る。
@@ -22,11 +25,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/ishizakahiroshi/doorpost/config"
-	"github.com/ishizakahiroshi/doorpost/gate"
 	"github.com/ishizakahiroshi/doorpost/oplog"
 	"github.com/ishizakahiroshi/doorpost/respond"
 
+	"github.com/ishizakahiroshi/issuepost/internal/notify"
 	"github.com/ishizakahiroshi/issuepost/internal/store"
 )
 
@@ -97,25 +99,45 @@ const (
 // 範囲を渡さない形にすると範囲の外へ届いてしまう。
 type Ledger interface {
 	CreateCase(ctx context.Context, c store.NewCase) (store.Created, error)
-	ListCases(ctx context.Context, f store.Filter, p store.Page) ([]store.Case, error)
+	ListCases(ctx context.Context, f store.Filter, m store.Match, p store.Page) ([]store.Case, error)
 	GetCase(ctx context.Context, f store.Filter, number string) (store.Case, bool, error)
-	UpdateCase(ctx context.Context, f store.Filter, number string, ch store.Changes) (store.Case, bool, error)
+	// CaseExtras は 1 件の詳細に付けるもの。**範囲を確かめて引いた案件の id だけを渡す。**
+	CaseExtras(ctx context.Context, caseID uint64) (store.Extras, error)
+	UpdateCase(ctx context.Context, f store.Filter, number string, ch store.Changes) (store.Case, []store.AppliedEvent, bool, error)
 	AddPerson(ctx context.Context, f store.Filter, number, reporterRef string) (added, found bool, err error)
-	AddReply(ctx context.Context, f store.Filter, number, body, authorRef string) (id uint64, found bool, err error)
+	AddReply(ctx context.Context, f store.Filter, number, body, authorRef string) (id, caseID uint64, found bool, err error)
 	AddLink(ctx context.Context, f store.Filter, number, linkType, ref string) (id uint64, added, found bool, err error)
 	AddAttachment(ctx context.Context, f store.Filter, number string, a store.NewAttachment) (id uint64, found bool, err error)
 	FindAttachment(ctx context.Context, f store.Filter, number string, id uint64) (store.Attachment, bool, error)
 	MarkAttachmentDeleted(ctx context.Context, id uint64, reason string) error
 	UsedBytes(ctx context.Context) (uint64, error)
+
+	// 人ごとの口（people.go）。顧客と人を受け取る口は、範囲を受け口で決めてから呼ぶ。
+	MarkRead(ctx context.Context, f store.Filter, number, viewer string) (found bool, err error)
+	Unread(ctx context.Context, f store.Filter, person string) ([]string, error)
+	NotifySettings(ctx context.Context, tenant, person string) (store.NotifySettings, error)
+	SetNotifyEnabled(ctx context.Context, tenant, person string, enabled bool) error
+	SaveEndpoint(ctx context.Context, tenant, person string, e store.NewEndpoint) error
+	ClearEndpoint(ctx context.Context, tenant, person string) error
+}
+
+// Notifier は知らせを送る口（internal/notify）。
+//
+// **Dispatch はすぐ戻る。**送れても送れなくても、呼んだ要求の結果は変わらない
+// （設計文書 §8「送れなくても、変更は止めない」）。
+type Notifier interface {
+	Dispatch(ev notify.Event)
+	SendTest(ctx context.Context, tenant, person string) (string, error)
 }
 
 // Server は台帳の HTTP の口。
 type Server struct {
-	cfg    *Config
-	ledger Ledger
-	files  Files
-	logger *oplog.Logger
-	now    func() time.Time
+	cfg      *Config
+	ledger   Ledger
+	files    Files
+	notifier Notifier
+	logger   *oplog.Logger
+	now      func() time.Time
 }
 
 // New は口を作る。
@@ -129,11 +151,25 @@ func New(cfg *Config, ledger Ledger, files Files, logger *oplog.Logger) *Server 
 	return &Server{cfg: cfg, ledger: ledger, files: files, logger: logger, now: time.Now}
 }
 
+// SetNotifier は知らせを送る口を付ける。付けなければ知らせは送らない。
+func (s *Server) SetNotifier(n Notifier) { s.notifier = n }
+
+// dispatch は知らせを送る流れへ渡す。送る口が無ければ何もしない。
+func (s *Server) dispatch(ev notify.Event) {
+	if s.notifier != nil {
+		s.notifier.Dispatch(ev)
+	}
+}
+
 // Handler はルーティング済みのハンドラを返す。
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/cases", s.handleCases)
 	mux.HandleFunc("/v1/cases/", s.handleCaseItem)
+	mux.HandleFunc("/v1/people/", s.handlePeople)
+	mux.HandleFunc("/v1/vocab", s.handleVocab)
+	mux.HandleFunc("/v1/component.js", s.handleComponent)
+	mux.HandleFunc("/v1/component.css", s.handleComponent)
 	mux.HandleFunc("/v1/health", s.handleHealth)
 	return mux
 }
@@ -196,21 +232,13 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 
 	// 鍵と呼び出し元 IP を先に見る。落ちた理由はどちらも同じ 401 invalid_key にして、
 	// 「鍵は合っていたが IP で落ちた」と読み取れないようにする。
-	app := gate.Authorize(r, s.cfg)
-	if app == nil {
-		s.logger.Print(oplog.Str("error", respond.InvalidKey))
-		respond.Error(w, http.StatusUnauthorized, respond.InvalidKey)
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
-	scope := s.cfg.ScopeFor(app.Name)
-	if scope == nil {
-		// 検証を通った設定では起こらない。起きたなら設定の読み込みが壊れている。
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errOutOfScope))
-		respond.Error(w, http.StatusForbidden, errOutOfScope)
-		return
-	}
+	app := c.app
 
-	newCase, status, code := s.decodeCase(r, app, scope)
+	newCase, status, code := s.decodeCase(r, c)
 	if code != "" {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", code))
 		respond.Error(w, status, code)
@@ -251,10 +279,21 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 		httpStatus = http.StatusOK
 	}
 	respond.JSON(w, httpStatus, caseResponse{Number: created.Number, Status: created.Status})
+
+	// 新しい人の報告は、運営側の部屋へ知らせる（設計文書 §8）。
+	// 既にあったものを返しただけのときは、新しく入っていないので知らせない。
+	if !created.Existed && newCase.Origin == originHuman {
+		s.dispatch(notify.Event{CaseID: created.ID, Trigger: notify.TriggerNewCase, Actor: newCase.ReporterRef})
+	}
 }
 
 // decodeCase は本文を読んで検証し、保存する形にする。code が空なら成功。
-func (s *Server) decodeCase(r *http.Request, app *config.App, scope *Scope) (store.NewCase, int, respond.Code) {
+//
+// **身元のヘッダーがあるときは、本文の reporter_ref と tenant_ref を捨てる**（取り決め 1）。
+// ブラウザから来た値をそのまま使うと、画面を開いた人が誰の名前でも報告できてしまう。
+func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, respond.Code) {
+	app, scope := c.app, c.scope
+
 	var req caseRequest
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRequestBytes))
 	dec.DisallowUnknownFields()
@@ -272,16 +311,27 @@ func (s *Server) decodeCase(r *http.Request, app *config.App, scope *Scope) (sto
 		return store.NewCase{}, http.StatusForbidden, errOutOfScope
 	}
 
-	if utf8.RuneCountInString(req.TenantRef) > maxRefRunes {
-		return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
-	}
-	tenant, ok := resolveTenant(scope, req.TenantRef)
-	if !ok {
-		if req.TenantRef == "" {
-			// 範囲に顧客が複数あるのに本文が書いていない。どれか決められない。
+	var tenant string
+	if c.id.present {
+		// 人が書く窓から来たもの。出どころを書かない部品の本文は、人の報告として受ける。
+		req.ReporterRef = c.id.person
+		req.TenantRef = ""
+		if req.Origin == "" {
+			req.Origin = originHuman
+		}
+		tenant = c.id.tenant
+	} else {
+		if utf8.RuneCountInString(req.TenantRef) > maxRefRunes {
 			return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
 		}
-		return store.NewCase{}, http.StatusForbidden, errOutOfScope
+		tenant, ok = resolveTenant(scope, req.TenantRef)
+		if !ok {
+			if req.TenantRef == "" {
+				// 範囲に顧客が複数あるのに本文が書いていない。どれか決められない。
+				return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
+			}
+			return store.NewCase{}, http.StatusForbidden, errOutOfScope
+		}
 	}
 
 	if req.Origin != originHuman && req.Origin != originDetected {

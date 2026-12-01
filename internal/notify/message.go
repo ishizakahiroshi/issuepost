@@ -1,0 +1,82 @@
+package notify
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"github.com/ishizakahiroshi/issuepost/internal/store"
+)
+
+// 中身の長さ（取り決め 3）。長いものは切って載せる。
+const (
+	maxTitleRunes = 60
+	maxTextRunes  = 300
+)
+
+// message は送る中身。件名と本文。
+type message struct {
+	Subject string
+	Body    string
+}
+
+// compose は知らせの中身を組み立てる。
+//
+// 載せるのは、番号・何が変わったか・件名・返事か理由・開く先だけ。
+// **本文・添付・ほかの人の識別子は載せない**（設計文書 §8「送る中身は最小限」）。
+// チャットのほうが、台帳より見える人が広いことがある。担当が変わったときも、
+// 誰に変わったかは書かない（担当の識別子は、受け取る人以外の人を指す）。
+func compose(n store.Notice, ev Event, label func(string) string, link string) message {
+	subject := "[" + n.Number + "] " + headline(ev)
+
+	lines := []string{"件名: " + cut(n.Title, maxTitleRunes)}
+	for _, c := range ev.Changes {
+		switch c.What {
+		case TriggerStatus:
+			lines = append(lines, "変わったこと: 状態 "+label(c.From)+" → "+label(c.To))
+		case TriggerApproval:
+			lines = append(lines, "変わったこと: 承認 "+label(c.From)+" → "+label(c.To))
+		case TriggerAssignee:
+			lines = append(lines, "変わったこと: 担当が変わりました")
+		}
+	}
+	if ev.Text != "" {
+		if ev.Trigger == TriggerReply {
+			lines = append(lines, "返事: "+cut(ev.Text, maxTextRunes))
+		} else {
+			lines = append(lines, "理由: "+cut(ev.Text, maxTextRunes))
+		}
+	}
+	if link != "" {
+		lines = append(lines, "開く: "+link)
+	}
+	return message{Subject: subject, Body: strings.Join(lines, "\n")}
+}
+
+func headline(ev Event) string {
+	what := ev.Trigger
+	if len(ev.Changes) > 0 {
+		what = ev.Changes[0].What
+	}
+	switch what {
+	case TriggerStatus:
+		return "状態が変わりました"
+	case TriggerApproval:
+		return "承認が変わりました"
+	case TriggerAssignee:
+		return "担当が変わりました"
+	case TriggerReply:
+		return "返事が届きました"
+	case TriggerNewCase:
+		return "新しい報告が届きました"
+	default:
+		return "案件が変わりました"
+	}
+}
+
+// cut は n 文字を超えたぶんを切り、切ったことが分かる印を付ける。
+func cut(s string, n int) string {
+	if utf8.RuneCountInString(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:n]) + "…"
+}

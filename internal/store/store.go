@@ -132,6 +132,9 @@ type NewCase struct {
 
 // Created は保存の結果。
 type Created struct {
+	// ID は台帳の中だけの番号。知らせの記録（notify_deliveries）を案件に結ぶのに使う。
+	// **応答には出さない**（[Case.ID] と同じ理由）。
+	ID     uint64
 	Number string
 	Status string
 	// Existed は、同じ (source, legacy_ref) が既にあってそれを返したこと。
@@ -180,7 +183,7 @@ INSERT INTO case_events (case_id, event_type, from_value, to_value, note, actor_
 VALUES (?,?,NULL,?,'',?)`
 
 const findByLegacySQL = `
-SELECT number, status FROM cases WHERE source = ? AND legacy_ref = ?`
+SELECT id, number, status FROM cases WHERE source = ? AND legacy_ref = ?`
 
 // CreateCase は案件を 1 件保存し、発行した番号を返す。
 //
@@ -262,19 +265,22 @@ func (s *Store) CreateCase(ctx context.Context, c NewCase) (Created, error) {
 	}
 	committed = true
 
-	return Created{Number: number, Status: c.Status}, nil
+	return Created{ID: uint64(id), Number: number, Status: c.Status}, nil
 }
 
 func (s *Store) findByLegacy(ctx context.Context, source, legacy string) (Created, bool, error) {
-	var number, status string
-	err := s.db.QueryRowContext(ctx, findByLegacySQL, source, legacy).Scan(&number, &status)
+	var (
+		id             uint64
+		number, status string
+	)
+	err := s.db.QueryRowContext(ctx, findByLegacySQL, source, legacy).Scan(&id, &number, &status)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Created{}, false, nil
 	case err != nil:
 		return Created{}, false, fmt.Errorf("store: 既存の案件を引けない")
 	}
-	return Created{Number: number, Status: status, Existed: true}, true, nil
+	return Created{ID: id, Number: number, Status: status, Existed: true}, true, nil
 }
 
 const allocSeqSQL = `

@@ -110,6 +110,30 @@ func TestExampleFileLoads(t *testing.T) {
 	} else if _, ok := s.IntakeSource(); ok {
 		t.Error("横断の合言葉で案件を入れられてしまう")
 	}
+	// 雛形は、知らせと画面の言葉の書き方も示す。
+	if !cfg.Notify.Enabled || !cfg.Notify.EndpointsAllowed() {
+		t.Error("雛形の知らせの節が読めていない")
+	}
+	if cfg.Label("ja", "bug") == "bug" {
+		t.Error("雛形の言葉が読めていない")
+	}
+}
+
+// 言葉が無い言語・識別子は、識別子をそのまま返す。
+func TestLabelFallsBackToID(t *testing.T) {
+	cfg, err := decode(t, exampleTOML+"\n[labels.ja]\nbug = \"不具合\"\n")
+	if err != nil {
+		t.Fatalf("設定が読めない: %v", err)
+	}
+	if got := cfg.Label("ja", "bug"); got != "不具合" {
+		t.Errorf("言葉が引けない: %q", got)
+	}
+	if got := cfg.Label("ja", "request"); got != "request" {
+		t.Errorf("言葉の無い識別子が識別子のままでない: %q", got)
+	}
+	if got := cfg.Label("en", "bug"); got != "bug" {
+		t.Errorf("設定に無い言語が識別子のままでない: %q", got)
+	}
 }
 
 // 知らないキーで起動しない。綴りを間違えた設定が黙って既定値で動き出さないため。
@@ -187,6 +211,26 @@ tenant = ["*"]
 		{
 			"データベースの名前が空",
 			strings.Replace(exampleTOML, `name     = "issuepost"`, `name     = ""`, 1),
+		},
+		{
+			"言葉が一覧に無い識別子に付いている",
+			exampleTOML + "\n[labels.ja]\ndefect = \"不具合\"\n",
+		},
+		{
+			"言葉が空",
+			exampleTOML + "\n[labels.ja]\nbug = \"\"\n",
+		},
+		{
+			"言語の名前として読めない",
+			exampleTOML + "\n[labels.\"j a\"]\nbug = \"不具合\"\n",
+		},
+		{
+			"知らせの設定に知らないキーがある",
+			exampleTOML + "\n[notify]\nenabled = true\nsend_timeout = 10\n",
+		},
+		{
+			"知らせの鍵が 32 バイトでない",
+			exampleTOML + "\n[notify]\nenabled = true\n[[notify.keys]]\nid = \"k1\"\nkey_base64 = \"c2hvcnQ=\"\n",
 		},
 	}
 	for _, c := range cases {

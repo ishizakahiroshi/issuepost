@@ -22,6 +22,8 @@ type Changes struct {
 	ApprovalState *string
 	PromisedDue   *string // "" なら空にする
 	HoldUntil     *string // "" なら空にする
+	// Assignee は担当。"" なら担当を外す。
+	Assignee *string
 
 	// Terminal は、変更後の状態が終端かどうか。Status が nil なら nil。
 	//
@@ -38,11 +40,27 @@ type Changes struct {
 
 // Empty は変えるものが 1 つも無いかを返す。
 func (c Changes) Empty() bool {
-	return c.Status == nil && c.ApprovalState == nil && c.PromisedDue == nil && c.HoldUntil == nil
+	return c.Status == nil && c.ApprovalState == nil && c.PromisedDue == nil && c.HoldUntil == nil &&
+		c.Assignee == nil
+}
+
+// 経緯の行の種類。設計が決めた値で、組織ごとに変わらない（スキーマ側も ENUM）。
+const (
+	EventStatus   = "status"
+	EventApproval = "approval"
+	EventAssignee = "assignee"
+)
+
+// AppliedEvent は、変更で残した経緯の 1 行。知らせを送るのに使う。
+type AppliedEvent struct {
+	ID   uint64
+	Type string // EventStatus / EventApproval / EventAssignee
+	From string // 前の値。担当がいなかったときは空
+	To   string // 後の値。担当を外したときは空
 }
 
 const lockCaseSQL = `
-SELECT c.id, c.status, c.approval_state FROM cases c WHERE c.number = ?`
+SELECT c.id, c.status, c.approval_state, c.assignee_ref FROM cases c WHERE c.number = ?`
 
 const insertChangeEventSQL = `
 INSERT INTO case_events (case_id, event_type, from_value, to_value, note, actor_ref)
@@ -53,11 +71,11 @@ VALUES (?,?,?,?,?,?)`
 // **いまの値と同じものを送られたときは、経緯を残さない。**残すと、画面の保存ボタンを
 // 2 回押しただけで「変えた」行が増え、経緯が経緯でなくなる。
 //
-// 戻り値は変更後の案件。範囲の外・番号が無いときは found=false。
-func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Changes) (Case, bool, error) {
+// 戻り値は変更後の案件と、残した経緯の行。範囲の外・番号が無いときは found=false。
+func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Changes) (Case, []AppliedEvent, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return Case{}, false, fmt.Errorf("store: トランザクションを開始できない")
+		return Case{}, nil, false, fmt.Errorf("store: トランザクションを開始できない")
 	}
 	committed := false
 	defer func() {
@@ -73,35 +91,43 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 		id       uint64
 		status   string
 		approval string
+		assignee sql.NullString
 	)
 	// FOR UPDATE で行を押さえる。押さえないと、読んだ値を from_value に書いている
 	// 間に別の変更が入り、経緯が実際とつながらない鎖になる。
 	err = tx.QueryRowContext(ctx, lockCaseSQL+scope+" FOR UPDATE", args...).
-		Scan(&id, &status, &approval)
+		Scan(&id, &status, &approval, &assignee)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return Case{}, false, nil
+		return Case{}, nil, false, nil
 	case err != nil:
-		return Case{}, false, fmt.Errorf("store: 案件を引けない")
+		return Case{}, nil, false, fmt.Errorf("store: 案件を引けない")
 	}
 
 	var (
 		sets     []string
 		setArgs  []any
-		events   [][]any // case_id, event_type, from, to, note, actor
+		events   []AppliedEvent
 		statusTo = status
 	)
 
 	if ch.Status != nil && *ch.Status != status {
 		sets = append(sets, "status = ?")
 		setArgs = append(setArgs, *ch.Status)
-		events = append(events, []any{id, "status", status, *ch.Status, ch.Note, ch.ActorRef})
+		events = append(events, AppliedEvent{Type: EventStatus, From: status, To: *ch.Status})
 		statusTo = *ch.Status
 	}
 	if ch.ApprovalState != nil && *ch.ApprovalState != approval {
 		sets = append(sets, "approval_state = ?")
 		setArgs = append(setArgs, *ch.ApprovalState)
-		events = append(events, []any{id, "approval", approval, *ch.ApprovalState, ch.Note, ch.ActorRef})
+		events = append(events, AppliedEvent{Type: EventApproval, From: approval, To: *ch.ApprovalState})
+	}
+	// 担当も、状態・承認と同じ追記の表に残す。外したときの to_value は空文字
+	// （列が NOT NULL のため。いなかったときの from_value は NULL）。
+	if ch.Assignee != nil && *ch.Assignee != assignee.String {
+		sets = append(sets, "assignee_ref = ?")
+		setArgs = append(setArgs, nullIfEmpty(*ch.Assignee))
+		events = append(events, AppliedEvent{Type: EventAssignee, From: assignee.String, To: *ch.Assignee})
 	}
 	if ch.PromisedDue != nil {
 		sets = append(sets, "promised_due = ?")
@@ -125,24 +151,32 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 	if len(sets) > 0 {
 		q := "UPDATE cases SET " + strings.Join(sets, ", ") + " WHERE id = ?"
 		if _, err := tx.ExecContext(ctx, q, append(setArgs, id)...); err != nil {
-			return Case{}, false, fmt.Errorf("store: 案件を更新できない")
+			return Case{}, nil, false, fmt.Errorf("store: 案件を更新できない")
 		}
 	}
-	for _, e := range events {
-		if _, err := tx.ExecContext(ctx, insertChangeEventSQL, e...); err != nil {
-			return Case{}, false, fmt.Errorf("store: 経緯を残せない")
+	for i := range events {
+		e := &events[i]
+		res, err := tx.ExecContext(ctx, insertChangeEventSQL,
+			id, e.Type, nullIfEmpty(e.From), e.To, ch.Note, ch.ActorRef)
+		if err != nil {
+			return Case{}, nil, false, fmt.Errorf("store: 経緯を残せない")
 		}
+		n, err := res.LastInsertId()
+		if err != nil {
+			return Case{}, nil, false, fmt.Errorf("store: 残した経緯の id を読めない")
+		}
+		e.ID = uint64(n)
 	}
 
 	got, found, err := getCase(ctx, tx, f, number)
 	if err != nil {
-		return Case{}, false, err
+		return Case{}, nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
-		return Case{}, false, fmt.Errorf("store: 変更を確定できない")
+		return Case{}, nil, false, fmt.Errorf("store: 変更を確定できない")
 	}
 	committed = true
-	return got, found, nil
+	return got, events, found, nil
 }
 
 const insertPersonSQL = `
@@ -174,20 +208,23 @@ INSERT INTO case_replies (case_id, body, author_ref) VALUES (?,?,?)`
 //
 // **delivered_at は入れない。**台帳に保存できたことと、相手に届いたことは別で、
 // 届けたと言えるのは通知の経路が受け取ったときだけ（設計文書 §3 と同じ扱い）。
-func (s *Store) AddReply(ctx context.Context, f Filter, number, body, authorRef string) (id uint64, found bool, err error) {
-	caseID, found, err := caseIDFor(ctx, s.db, f, number)
+// 届いたら [Store.MarkReplyDelivered] が入れる。
+//
+// 返すのは返事の id と、案件の台帳の中の id（知らせを結ぶのに使う）。
+func (s *Store) AddReply(ctx context.Context, f Filter, number, body, authorRef string) (id, caseID uint64, found bool, err error) {
+	caseID, found, err = caseIDFor(ctx, s.db, f, number)
 	if err != nil || !found {
-		return 0, found, err
+		return 0, 0, found, err
 	}
 	res, err := s.db.ExecContext(ctx, insertReplySQL, caseID, body, authorRef)
 	if err != nil {
-		return 0, true, fmt.Errorf("store: 返事を足せない")
+		return 0, caseID, true, fmt.Errorf("store: 返事を足せない")
 	}
 	n, err := res.LastInsertId()
 	if err != nil {
-		return 0, true, fmt.Errorf("store: 足した返事の id を読めない")
+		return 0, caseID, true, fmt.Errorf("store: 足した返事の id を読めない")
 	}
-	return uint64(n), true, nil
+	return uint64(n), caseID, true, nil
 }
 
 const insertLinkSQL = `

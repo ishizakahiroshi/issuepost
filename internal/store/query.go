@@ -29,6 +29,37 @@ type Filter struct {
 	Tenants []string
 }
 
+// Match は一覧の絞り込み。**範囲（[Filter]）とは別に持つ。**範囲は合言葉が決めるもので、
+// こちらは呼ぶ側が選ぶもの。混ぜると、呼ぶ側の選び方で範囲が広がる余地が生まれる。
+//
+// 空の項目は「絞らない」。
+type Match struct {
+	// ScreenID は同じ画面の案件だけにする（部品が窓の上に「同じことが起きていませんか」と出す）。
+	ScreenID string
+	// Statuses は状態の一覧。受け口が設定の statuses.open を渡す。
+	Statuses []string
+}
+
+// where は絞り込みを SQL の条件にする。列名には別名 c を付ける前提。
+func (m Match) where() (string, []any) {
+	var conds []string
+	var args []any
+	if m.ScreenID != "" {
+		conds = append(conds, "c.screen_id = ?")
+		args = append(args, m.ScreenID)
+	}
+	if len(m.Statuses) > 0 {
+		conds = append(conds, "c.status IN ("+placeholders(len(m.Statuses))+")")
+		for _, v := range m.Statuses {
+			args = append(args, v)
+		}
+	}
+	if len(conds) == 0 {
+		return "", nil
+	}
+	return " AND " + strings.Join(conds, " AND "), args
+}
+
 // Page は切り出し方。id の降順に、cursor より小さいものを Limit 件まで。
 //
 // 件数を飛ばす形（OFFSET）にしないのは、読んでいる間に新しい案件が入ると
@@ -85,6 +116,7 @@ type Case struct {
 	HoldUntil     *time.Time
 	ClosedAt      *time.Time
 	DuplicateOf   string // まとめた先の番号。無ければ空
+	AssigneeRef   string // 担当。いなければ空
 	LegacyRef     string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
@@ -127,16 +159,18 @@ const listColumns = `
   c.id, c.number, c.source, c.tenant_ref, c.origin, c.kind, c.status, c.approval_state,
   c.title, c.reporter_ref, c.screen_id, c.feature_id, c.environment, c.version, c.url,
   c.fingerprint, c.promised_due, c.hold_until, c.closed_at, c.legacy_ref,
-  c.created_at, c.updated_at`
+  c.created_at, c.updated_at, c.assignee_ref`
 
-// ListCases は範囲の中の案件を、新しいものから順に返す。
+// ListCases は範囲の中の案件を、新しいものから順に返す。m で絞り込める。
 //
 // 返る件数が Limit と同じなら、続きがある可能性がある。続きは最後の [Case.ID] を
 // Page.Cursor に渡して引く。
-func (s *Store) ListCases(ctx context.Context, f Filter, p Page) ([]Case, error) {
+func (s *Store) ListCases(ctx context.Context, f Filter, m Match, p Page) ([]Case, error) {
 	scope, args := f.where()
+	narrow, narrowArgs := m.where()
+	args = append(args, narrowArgs...)
 
-	q := "SELECT" + listColumns + " FROM cases c WHERE 1=1" + scope
+	q := "SELECT" + listColumns + " FROM cases c WHERE 1=1" + scope + narrow
 	if p.Cursor > 0 {
 		q += " AND c.id < ?"
 		args = append(args, p.Cursor)
@@ -223,13 +257,14 @@ func getCase(ctx context.Context, q rowQuerier, f Filter, number string) (Case, 
 		hold     sql.NullTime
 		closed   sql.NullTime
 		legacy   sql.NullString
+		assignee sql.NullString
 		dupNum   sql.NullString
 	)
 	err := q.QueryRowContext(ctx, sel, args...).Scan(
 		&c.ID, &c.Number, &c.Source, &tenant, &c.Origin, &c.Kind, &c.Status, &c.ApprovalState,
 		&c.Title, &reporter, &c.ScreenID, &c.FeatureID, &c.Environment, &c.Version, &c.URL,
 		&finger, &due, &hold, &closed, &legacy,
-		&c.CreatedAt, &c.UpdatedAt,
+		&c.CreatedAt, &c.UpdatedAt, &assignee,
 		&c.Body, &dupNum, &c.People,
 	)
 	switch {
@@ -243,6 +278,7 @@ func getCase(ctx context.Context, q rowQuerier, f Filter, number string) (Case, 
 	c.ReporterRef = reporter.String
 	c.Fingerprint = finger.String
 	c.LegacyRef = legacy.String
+	c.AssigneeRef = assignee.String
 	c.DuplicateOf = dupNum.String
 	c.PromisedDue = timePtr(due)
 	c.HoldUntil = timePtr(hold)
@@ -263,12 +299,13 @@ func scanList(sc scanner) (Case, error) {
 		hold     sql.NullTime
 		closed   sql.NullTime
 		legacy   sql.NullString
+		assignee sql.NullString
 	)
 	if err := sc.Scan(
 		&c.ID, &c.Number, &c.Source, &tenant, &c.Origin, &c.Kind, &c.Status, &c.ApprovalState,
 		&c.Title, &reporter, &c.ScreenID, &c.FeatureID, &c.Environment, &c.Version, &c.URL,
 		&finger, &due, &hold, &closed, &legacy,
-		&c.CreatedAt, &c.UpdatedAt,
+		&c.CreatedAt, &c.UpdatedAt, &assignee,
 	); err != nil {
 		return Case{}, fmt.Errorf("store: 案件を読めない")
 	}
@@ -276,6 +313,7 @@ func scanList(sc scanner) (Case, error) {
 	c.ReporterRef = reporter.String
 	c.Fingerprint = finger.String
 	c.LegacyRef = legacy.String
+	c.AssigneeRef = assignee.String
 	c.PromisedDue = timePtr(due)
 	c.HoldUntil = timePtr(hold)
 	c.ClosedAt = timePtr(closed)

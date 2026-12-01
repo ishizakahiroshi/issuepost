@@ -45,6 +45,7 @@ type fakeLedger struct {
 
 	// 読み出しの側。渡された絞り込みを覚えて、決めた結果を返す。
 	lastFilter store.Filter
+	lastMatch  store.Match
 	lastPage   store.Page
 	list       []store.Case
 	item       store.Case
@@ -62,18 +63,30 @@ type fakeLedger struct {
 	attachment  store.Attachment
 	attachFound bool
 	used        uint64
+	events      []store.AppliedEvent
+	extras      store.Extras
+	extrasFor   uint64
+
+	// 人ごとの側（people_test.go）。
+	lastViewer   string
+	unread       []string
+	lastPersonAt [2]string // tenant, person
+	settings     store.NotifySettings
+	lastEnabled  *bool
+	lastEndpoint *store.NewEndpoint
+	cleared      bool
 }
 
-func (f *fakeLedger) UpdateCase(_ context.Context, filter store.Filter, _ string, ch store.Changes) (store.Case, bool, error) {
+func (f *fakeLedger) UpdateCase(_ context.Context, filter store.Filter, _ string, ch store.Changes) (store.Case, []store.AppliedEvent, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastFilter = filter
 	f.lastChanges = ch
 	if f.err != nil {
-		return store.Case{}, false, f.err
+		return store.Case{}, nil, false, f.err
 	}
-	return f.item, f.itemFound, nil
+	return f.item, f.events, f.itemFound, nil
 }
 
 func (f *fakeLedger) AddPerson(_ context.Context, filter store.Filter, _, reporterRef string) (bool, bool, error) {
@@ -88,16 +101,16 @@ func (f *fakeLedger) AddPerson(_ context.Context, filter store.Filter, _, report
 	return f.personAdded, f.itemFound, nil
 }
 
-func (f *fakeLedger) AddReply(_ context.Context, filter store.Filter, _, body, authorRef string) (uint64, bool, error) {
+func (f *fakeLedger) AddReply(_ context.Context, filter store.Filter, _, body, authorRef string) (uint64, uint64, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastFilter = filter
 	f.lastReply = [2]string{body, authorRef}
 	if f.err != nil {
-		return 0, false, f.err
+		return 0, 0, false, f.err
 	}
-	return 7, f.itemFound, nil
+	return 7, 41, f.itemFound, nil
 }
 
 func (f *fakeLedger) AddLink(_ context.Context, filter store.Filter, _, linkType, ref string) (uint64, bool, bool, error) {
@@ -185,11 +198,12 @@ func (f *fakeFiles) snapshot() (string, []byte, []string) {
 	return f.putName, f.putData, f.removed
 }
 
-func (f *fakeLedger) ListCases(_ context.Context, filter store.Filter, p store.Page) ([]store.Case, error) {
+func (f *fakeLedger) ListCases(_ context.Context, filter store.Filter, m store.Match, p store.Page) ([]store.Case, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls++
 	f.lastFilter = filter
+	f.lastMatch = m
 	f.lastPage = p
 	if f.err != nil {
 		return nil, f.err

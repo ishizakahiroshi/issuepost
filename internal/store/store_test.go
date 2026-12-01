@@ -1,6 +1,8 @@
 package store
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -8,8 +10,8 @@ import (
 )
 
 // このパッケージのテストはデータベースへ繋がない。
-// 検査できるのは、接続文字列の組み立てと番号の形だけ。
-// SQL そのものは MariaDB のある環境で 1 回流すまで未検証のまま残る。
+// 検査できるのは、接続文字列の組み立て・番号の形・SQL の組み立て方だけ。
+// SQL そのもの（0002 の追加分を含む）は MariaDB のある環境で 1 回流すまで未検証のまま残る。
 
 func testDatabase() Database {
 	return Database{
@@ -108,6 +110,53 @@ func TestFormatNumber(t *testing.T) {
 	}
 	if got := FormatNumber("app_two", 1); got != "app_two-1" {
 		t.Errorf("番号の形が違う: %s", got)
+	}
+}
+
+// 一覧の絞り込みは、範囲とは別の条件として足す。空なら何も足さない。
+func TestMatchWhere(t *testing.T) {
+	if q, args := (Match{}).where(); q != "" || len(args) != 0 {
+		t.Errorf("空の絞り込みで条件が付いている: %q %v", q, args)
+	}
+	q, args := Match{ScreenID: "monthly-sheet", Statuses: []string{"new", "in_progress"}}.where()
+	if q != " AND c.screen_id = ? AND c.status IN (?,?)" {
+		t.Errorf("条件が違う: %q", q)
+	}
+	if len(args) != 3 || args[0] != "monthly-sheet" || args[2] != "in_progress" {
+		t.Errorf("値が違う: %v", args)
+	}
+}
+
+// 未読の問い合わせは、範囲の条件を 2 か所（報告した案件・同じですを押した案件）に入れる。
+func TestUnreadSQLHasScopeTwice(t *testing.T) {
+	scope, _ := Filter{Sources: []string{"app_one"}, Tenants: []string{"tenant_a"}}.where()
+	q := fmt.Sprintf(unreadSQL, scope)
+	if n := strings.Count(q, "c.tenant_ref IN"); n != 2 {
+		t.Errorf("顧客の絞り込みが 2 か所に入っていない: %d", n)
+	}
+	// 人を 5 回、範囲の値を 2 回ずつ渡す形になっている（プレースホルダの数）。
+	if n := strings.Count(q, "?"); n != 5+2*2 {
+		t.Errorf("プレースホルダの数が違う: %d", n)
+	}
+}
+
+// 知らせの結果はまとめて 1 回で入れる。宛先の無い行（運営側の部屋）と new_case は NULL で入る。
+func TestDeliveriesInsert(t *testing.T) {
+	q, args := deliveriesInsert([]Delivery{
+		{CaseID: 12, Trigger: "status", TriggerID: 5, PersonRef: "u-1001", Route: "relay", Result: "ok"},
+		{CaseID: 12, Trigger: "new_case", Route: "operator_room", Result: "network"},
+	})
+	if strings.Count(q, "(?,?,?,?,?,?,UTC_TIMESTAMP())") != 2 {
+		t.Errorf("行の数が違う: %s", q)
+	}
+	if len(args) != 12 {
+		t.Fatalf("値の数が違う: %d", len(args))
+	}
+	if args[8] != nil || args[9] != nil {
+		t.Errorf("new_case の trigger_id と宛先が NULL になっていない: %v %v", args[8], args[9])
+	}
+	if args[2] != uint64(5) || args[3] != "u-1001" {
+		t.Errorf("1 行目の値が違う: %v", args[:6])
 	}
 }
 

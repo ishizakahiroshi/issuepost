@@ -1,0 +1,501 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ishizakahiroshi/doorpost/oplog"
+
+	"github.com/ishizakahiroshi/issuepost/internal/store"
+)
+
+// 送った結果の語。notify_deliveries.result と notify_endpoints.last_status に入る。
+const (
+	ResultOK              = "ok"
+	ResultSkippedDisabled = "skipped_disabled"
+	ResultNoRoute         = "no_route"
+	ResultHTTPError       = "http_error"
+	ResultBadResponse     = "bad_response"
+	ResultTimeout         = "timeout"
+	ResultNetwork         = "network"
+	// ResultNotAllowed は、宛先がいまの設定で許されない（設定が変わった・鍵が無い）。
+	ResultNotAllowed = "not_allowed"
+	// ResultNoEndpoint は、試しに送ろうとしたが受け取り先が登録されていない。
+	ResultNoEndpoint = "no_endpoint"
+)
+
+// 届け方。notify_deliveries.route に入る。
+const (
+	RouteRelay        = "relay"
+	RouteEndpoint     = "endpoint"
+	RouteOperatorRoom = "operator_room"
+)
+
+// 何が起きて送ったか。notify_deliveries.trigger_type に入る。
+const (
+	TriggerStatus   = store.EventStatus
+	TriggerApproval = store.EventApproval
+	TriggerAssignee = store.EventAssignee
+	TriggerReply    = "reply"
+	TriggerNewCase  = "new_case"
+)
+
+// 中継の応答の status の語（中継の形・取り決め 3）。
+const (
+	relaySent          = "sent"
+	relayNoDestination = "no_destination"
+)
+
+// maxResponseBytes は相手の応答を読む上限。知らせの応答に大きいものは要らない。
+const maxResponseBytes = 64 << 10
+
+// maxConcurrent は同時に送る流れの数。溢れたぶんは待つ（要求の処理は待たせない）。
+const maxConcurrent = 8
+
+// Store は知らせが読み書きする先。*store.Store が満たす。
+type Store interface {
+	CaseForNotice(ctx context.Context, caseID uint64) (store.Notice, bool, error)
+	DisabledAmong(ctx context.Context, tenant string, refs []string) (map[string]bool, error)
+	EndpointsFor(ctx context.Context, tenant string, refs []string) (map[string]store.Endpoint, error)
+	Endpoint(ctx context.Context, tenant, person string) (store.Endpoint, bool, error)
+	SetEndpointStatus(ctx context.Context, tenant, person, status string) error
+	RecordDeliveries(ctx context.Context, rows []store.Delivery) error
+	MarkReplyDelivered(ctx context.Context, replyID uint64) error
+}
+
+// Change は 1 つの変更。状態・承認・担当のどれか。
+type Change struct {
+	What string // TriggerStatus / TriggerApproval / TriggerAssignee
+	From string
+	To   string
+}
+
+// Event は知らせる出来事 1 つ。受け口が、保存できたあとに渡す。
+type Event struct {
+	CaseID uint64
+	// Trigger は何が起きたか。1 回の変更で状態と承認が同時に変わったときは、
+	// 先に変わったもの（状態 → 承認 → 担当の順）を入れ、Changes に全部を並べる。
+	Trigger   string
+	TriggerID uint64 // case_events か case_replies の行。new_case は 0
+	// Actor は変えた人。**この人には送らない。**
+	Actor   string
+	Changes []Change
+	// Text は返事の本文か、変更の理由。どちらも長ければ切って載せる。
+	Text string
+}
+
+// Notifier は知らせを送る。
+type Notifier struct {
+	cfg    *Config
+	st     Store
+	label  func(string) string
+	logger *oplog.Logger
+	client *http.Client
+	sem    chan struct{}
+	wg     sync.WaitGroup
+}
+
+// New は知らせを送る口を作る。cfg は [Config.Validate] を通したもの。
+//
+// label は識別子を画面の言葉（日本語）にする。transport は送る経路で、nil なら既定。
+// **転送（リダイレクト）は追わない。**追った先は、登録した相手とは限らない（設計文書 §8）。
+func New(cfg *Config, st Store, label func(string) string, logger *oplog.Logger, transport http.RoundTripper) *Notifier {
+	if logger == nil {
+		logger = oplog.Wrap(nil)
+	}
+	if label == nil {
+		label = func(id string) string { return id }
+	}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	return &Notifier{
+		cfg:    cfg,
+		st:     st,
+		label:  label,
+		logger: logger,
+		client: &http.Client{
+			Transport: transport,
+			Timeout:   cfg.Timeout(),
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+		sem: make(chan struct{}, maxConcurrent),
+	}
+}
+
+// Dispatch は知らせを送る流れを始めて、すぐ戻る。**要求の処理を待たせない。**
+//
+// 送れても送れなくても、呼んだ側の結果は変わらない。結果は notify_deliveries に残る。
+func (n *Notifier) Dispatch(ev Event) {
+	if n == nil || !n.cfg.Enabled {
+		return
+	}
+	n.wg.Add(1)
+	go func() {
+		defer n.wg.Done()
+		n.sem <- struct{}{}
+		defer func() { <-n.sem }()
+		// 送る流れが落ちても、台帳そのものは落とさない。
+		defer func() {
+			if v := recover(); v != nil {
+				n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "notify_panic"))
+			}
+		}()
+		n.deliver(ev)
+	}()
+}
+
+// Wait は始めた流れがすべて終わるまで待つ。止めるときとテストで使う。
+func (n *Notifier) Wait() {
+	if n == nil {
+		return
+	}
+	n.wg.Wait()
+}
+
+// budget は 1 つの出来事にかける時間の上限。送る相手が何人いても、ここで切る。
+func (n *Notifier) budget() time.Duration {
+	return 3*n.cfg.Timeout() + 30*time.Second
+}
+
+func (n *Notifier) deliver(ev Event) {
+	ctx, cancel := context.WithTimeout(context.Background(), n.budget())
+	defer cancel()
+
+	notice, found, err := n.st.CaseForNotice(ctx, ev.CaseID)
+	if err != nil || !found {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "case_unreadable"))
+		return
+	}
+	msg := compose(notice, ev, n.label, n.cfg.CaseURL(notice.Source, notice.Number))
+
+	if ev.Trigger == TriggerNewCase {
+		n.toOperatorRoom(ctx, ev, notice, msg)
+		return
+	}
+
+	rcpts := Recipients(notice.ReporterRef, notice.People, ev.Actor)
+	if len(rcpts) == 0 {
+		return
+	}
+	disabled, err := n.st.DisabledAmong(ctx, notice.TenantRef, rcpts)
+	if err != nil {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "prefs_unreadable"))
+		return
+	}
+
+	relay := n.cfg.RelayFor(notice.TenantRef)
+	skipRoute := RouteEndpoint
+	if relay != nil {
+		skipRoute = RouteRelay
+	}
+
+	row := func(person, route, result string) store.Delivery {
+		return store.Delivery{
+			CaseID: ev.CaseID, Trigger: ev.Trigger, TriggerID: ev.TriggerID,
+			PersonRef: person, Route: route, Result: result,
+		}
+	}
+
+	var (
+		rows     []store.Delivery
+		active   []string
+		fallback []string
+		final    = map[string]string{}
+	)
+	for _, p := range rcpts {
+		if disabled[p] {
+			rows = append(rows, row(p, skipRoute, ResultSkippedDisabled))
+			continue
+		}
+		active = append(active, p)
+	}
+
+	if relay != nil && len(active) > 0 {
+		results := n.sendRelay(ctx, relay, msg, active)
+		for _, p := range active {
+			r := results[p]
+			rows = append(rows, row(p, RouteRelay, r))
+			final[p] = r
+			// 中継が届けられなかった人だけ、本人の登録へ回す。
+			if r == ResultNoRoute {
+				fallback = append(fallback, p)
+			}
+		}
+	} else {
+		fallback = active
+	}
+
+	if len(fallback) > 0 {
+		eps, err := n.st.EndpointsFor(ctx, notice.TenantRef, fallback)
+		if err != nil {
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "endpoints_unreadable"))
+			eps = nil
+		}
+		for _, p := range fallback {
+			ep, ok := eps[p]
+			if !ok {
+				// 中継も本人の登録も無い。中継を通ったなら、その行が既に no_route を言っている。
+				if relay == nil {
+					rows = append(rows, row(p, RouteEndpoint, ResultNoRoute))
+					final[p] = ResultNoRoute
+				}
+				continue
+			}
+			r := n.sendToEndpoint(ctx, notice.TenantRef, p, ep, msg)
+			rows = append(rows, row(p, RouteEndpoint, r))
+			final[p] = r
+		}
+	}
+
+	if err := n.st.RecordDeliveries(ctx, rows); err != nil {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "deliveries_unwritable"))
+	}
+	// 返事が報告した人へ届いたときだけ、届いた日時を入れる。
+	if ev.Trigger == TriggerReply && notice.ReporterRef != "" && final[notice.ReporterRef] == ResultOK {
+		if err := n.st.MarkReplyDelivered(ctx, ev.TriggerID); err != nil {
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "reply_unmarked"))
+		}
+	}
+
+	// 1 件 1 行。**宛先の識別子も、宛先の URL も書かない。**
+	ok, failed := 0, 0
+	for _, r := range rows {
+		if r.Result == ResultOK {
+			ok++
+		} else if r.Result != ResultSkippedDisabled {
+			failed++
+		}
+	}
+	n.logger.Print(
+		oplog.Str("op", "notify"),
+		oplog.Str("number", notice.Number),
+		oplog.Str("trigger", ev.Trigger),
+		oplog.Int("recipients", len(rcpts)),
+		oplog.Int("ok", ok),
+		oplog.Int("failed", failed),
+	)
+}
+
+// toOperatorRoom は新しい人の報告を運営側の部屋へ知らせる。部屋が設定に無ければ送らない。
+func (n *Notifier) toOperatorRoom(ctx context.Context, ev Event, notice store.Notice, msg message) {
+	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
+	if room == "" {
+		return
+	}
+	r := n.postForm(ctx, room, msg)
+	row := store.Delivery{CaseID: ev.CaseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: r}
+	if err := n.st.RecordDeliveries(ctx, []store.Delivery{row}); err != nil {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "deliveries_unwritable"))
+	}
+	n.logger.Print(
+		oplog.Str("op", "notify"),
+		oplog.Str("number", notice.Number),
+		oplog.Str("trigger", TriggerNewCase),
+		oplog.Str("result", r),
+	)
+}
+
+// sendToEndpoint は本人の登録へ送り、直近の結果を残す。
+//
+// **送る前に、いまの設定でもう 1 度検査する。**登録した後に許すホストが変わったら、
+// 古い登録へは送らない。
+func (n *Notifier) sendToEndpoint(ctx context.Context, tenant, person string, ep store.Endpoint, msg message) string {
+	result := ResultNotAllowed
+	if raw, err := n.cfg.Open(ep.Ciphertext, ep.KeyID, tenant, person); err == nil {
+		if u, ok := n.cfg.CheckEndpoint(raw); ok {
+			result = n.postForm(ctx, u, msg)
+		}
+	}
+	if err := n.st.SetEndpointStatus(ctx, tenant, person, result); err != nil {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "endpoint_status_unwritable"))
+	}
+	return result
+}
+
+// SendTest は本人の登録へ試しに 1 通送る（受け取りの設定の「試しに 1 通」）。
+// 結果は直近の結果として残す。err は台帳へ届かなかったときだけ。
+func (n *Notifier) SendTest(ctx context.Context, tenant, person string) (string, error) {
+	if n == nil || !n.cfg.Enabled {
+		return ResultNotAllowed, nil
+	}
+	ep, found, err := n.st.Endpoint(ctx, tenant, person)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return ResultNoEndpoint, nil
+	}
+	msg := message{
+		Subject: "試しの 1 通",
+		Body:    "受け取りの設定から、試しに送った 1 通です。これが届いていれば、知らせはここへ届きます。",
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, n.cfg.Timeout()+5*time.Second)
+	defer cancel()
+	return n.sendToEndpoint(sendCtx, tenant, person, ep, msg), nil
+}
+
+// relayRequest は中継へ送る形（取り決め 3）。
+type relayRequest struct {
+	Env     string   `json:"env"`
+	Subject string   `json:"subject"`
+	Body    string   `json:"body"`
+	To      []string `json:"to"`
+}
+
+type relayResponse struct {
+	OK      *bool `json:"ok"`
+	Results []struct {
+		To     string `json:"to"`
+		Status string `json:"status"`
+	} `json:"results"`
+}
+
+// sendRelay は中継へまとめて 1 回送り、宛先ごとの結果を返す。
+//
+// 中継の語は、記録の語へ寄せる。sent → ok、no_destination → no_route（本人の登録へ回す）、
+// それ以外 → http_error。中継が答えなかった宛先は bad_response。
+func (n *Notifier) sendRelay(ctx context.Context, relay *Relay, msg message, to []string) map[string]string {
+	all := func(result string) map[string]string {
+		out := make(map[string]string, len(to))
+		for _, p := range to {
+			out[p] = result
+		}
+		return out
+	}
+
+	payload, err := json.Marshal(relayRequest{Env: relay.Env, Subject: msg.Subject, Body: msg.Body, To: to})
+	if err != nil {
+		return all(ResultNetwork)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, relay.URL, bytes.NewReader(payload))
+	if err != nil {
+		return all(ResultNetwork)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+relay.Key)
+
+	res, err := n.client.Do(req)
+	if err != nil {
+		return all(classify(err))
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+	if err != nil {
+		return all(classify(err))
+	}
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return all(ResultHTTPError)
+	}
+	var out relayResponse
+	if err := json.Unmarshal(body, &out); err != nil || out.OK == nil {
+		return all(ResultBadResponse)
+	}
+	if !*out.OK {
+		return all(ResultHTTPError)
+	}
+
+	results := make(map[string]string, len(to))
+	for _, r := range out.Results {
+		switch r.Status {
+		case relaySent:
+			results[r.To] = ResultOK
+		case relayNoDestination:
+			results[r.To] = ResultNoRoute
+		default:
+			results[r.To] = ResultHTTPError
+		}
+	}
+	final := make(map[string]string, len(to))
+	for _, p := range to {
+		if r, ok := results[p]; ok {
+			final[p] = r
+		} else {
+			final[p] = ResultBadResponse
+		}
+	}
+	return final
+}
+
+// postForm は受け取り先（本人の登録・運営側の部屋）へ送る。
+//
+// 形は application/x-www-form-urlencoded で、件名と本文の 2 つの欄（欄の名前は設定）。
+// 成功は 2xx で、応答が JSON で ok を持つなら、それが true のとき。
+func (n *Notifier) postForm(ctx context.Context, target string, msg message) string {
+	form := url.Values{}
+	form.Set(n.cfg.titleField(), msg.Subject)
+	form.Set(n.cfg.textField(), msg.Body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(form.Encode()))
+	if err != nil {
+		return ResultNetwork
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	res, err := n.client.Do(req)
+	if err != nil {
+		return classify(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(res.Body, maxResponseBytes))
+	if err != nil {
+		return classify(err)
+	}
+	// 3xx もここで失敗になる。転送は追っていない。
+	if res.StatusCode < 200 || res.StatusCode > 299 {
+		return ResultHTTPError
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(trimmed, &fields) == nil {
+			if raw, has := fields["ok"]; has {
+				var ok bool
+				if json.Unmarshal(raw, &ok) != nil || !ok {
+					return ResultBadResponse
+				}
+			}
+		}
+	}
+	return ResultOK
+}
+
+// classify は送れなかった理由を、時間切れとそれ以外に分ける。
+func classify(err error) string {
+	var ne net.Error
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+		return ResultTimeout
+	}
+	return ResultNetwork
+}
+
+// Recipients は知らせを送る人を決める（設計文書 §8）。
+//
+// 報告した人と「同じです」を押した人。**変更した本人は除く**（自分の操作を自分に知らせない）。
+// 同じ人は 1 回だけ。受け取らない設定の人を除くのは、設定を引いたあと（[Notifier.deliver]）。
+func Recipients(reporter string, people []string, actor string) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		if p == "" || p == actor || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	add(reporter)
+	for _, p := range people {
+		add(p)
+	}
+	return out
+}
