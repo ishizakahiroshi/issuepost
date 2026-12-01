@@ -20,7 +20,7 @@ func involvedTOML() string {
 func TestInvolvedOnlyDetail(t *testing.T) {
 	setup := func() *harness {
 		h := newHarnessWith(t, involvedTOML())
-		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, Origin: "human"}
+		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a", Origin: "human"}
 		h.ledger.itemFound = true
 		return h
 	}
@@ -67,7 +67,7 @@ func TestInvolvedOnlyDetail(t *testing.T) {
 
 	// 設定が無ければ、同じ顧客の人はどの案件も読める（今までどおり）。
 	h = newHarnessWith(t, twoTenants(exampleTOML))
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, Origin: "human"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a", Origin: "human"}
 	h.ledger.itemFound = true
 	if w := h.as(http.MethodGet, path, keyAppOne, "", HeaderPerson, otherPerson, HeaderTenant, "tenant_a"); w.Code != http.StatusOK {
 		t.Errorf("設定が無いのに同じ顧客の人へ返していない: %d", w.Code)
@@ -79,9 +79,9 @@ func TestInvolvedOnlyDetail(t *testing.T) {
 func TestInvolvedOnlyList(t *testing.T) {
 	h := newHarnessWith(t, involvedTOML())
 	h.ledger.list = []store.Case{
-		{ID: 43, Number: "app_one-43", ReporterRef: otherPerson, URL: "https://app.example/x", AssigneeRef: "u-9", Origin: "human"},
-		{ID: 42, Number: "app_one-42", ReporterRef: "u-1003", URL: "https://app.example/y", Origin: "human"},
-		{ID: 41, Number: "app_one-41", ReporterRef: person, URL: "https://app.example/z", Origin: "human"},
+		{ID: 43, Number: "app_one-43", ReporterRef: otherPerson, TenantRef: "tenant_a", URL: "https://app.example/x", AssigneeRef: "u-9", Origin: "human"},
+		{ID: 42, Number: "app_one-42", ReporterRef: "u-1003", TenantRef: "tenant_a", URL: "https://app.example/y", Origin: "human"},
+		{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a", URL: "https://app.example/z", Origin: "human"},
 	}
 	h.ledger.involved = map[uint64]bool{42: true}
 
@@ -142,4 +142,42 @@ func TestReadTenantsHeader(t *testing.T) {
 	if r.Code != http.StatusBadRequest {
 		t.Errorf("同じヘッダーが 2 つあるのに通した: %d", r.Code)
 	}
+}
+
+// 関わっていない案件は、役割（approve・assign）があっても書き換えられない。
+// 書き換えの応答は案件の全体を返すので、通すと詳細が読めてしまう。
+func TestInvolvedOnlyPatch(t *testing.T) {
+	h := newHarnessWith(t, involvedTOML())
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a", Origin: "human",
+		Body: "本文", ApprovalState: "pending"}
+	h.ledger.itemFound = true
+	for _, c := range []struct{ roles, body string }{
+		{"approve", `{"approval_state":"pending"}`},
+		{"assign", `{"assignee_ref":"u-9"}`},
+	} {
+		wantError(t, h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, c.body,
+			HeaderPerson, otherPerson, HeaderTenant, "tenant_a", HeaderRoles, c.roles), http.StatusNotFound, errNotFound)
+	}
+}
+
+// 開けない行には、元の ID と期日も出さない。
+func TestInvolvedOnlyLockedRowDropsLegacy(t *testing.T) {
+	h := newHarnessWith(t, involvedTOML())
+	h.ledger.list = []store.Case{{ID: 43, Number: "app_one-43", ReporterRef: otherPerson, TenantRef: "tenant_a",
+		Origin: "human", LegacyRef: "old-7"}}
+	w := h.as(http.MethodGet, "/v1/cases", keyAppOne, "", HeaderPerson, person, HeaderTenant, "tenant_a")
+	var out caseList
+	if json.Unmarshal(w.Body.Bytes(), &out) != nil || len(out.Cases) != 1 || !out.Cases[0].Locked || out.Cases[0].LegacyRef != "" {
+		t.Errorf("開けない行に元の ID が残っている: %s", w.Body.String())
+	}
+}
+
+// 別の顧客に同じ識別子の人がいても、その人の案件を自分のものとして扱わない。
+func TestReporterMatchesTenantToo(t *testing.T) {
+	h := newHarnessWith(t, involvedTOML())
+	h.ledger.item = store.Case{ID: 51, Number: "app_one-51", ReporterRef: person, TenantRef: "tenant_b", Origin: "human"}
+	h.ledger.itemFound = true
+	h.ledger.involved = map[uint64]bool{51: true} // 別の顧客の同じ識別子の人が「同じです」を押している
+	wantError(t, h.as(http.MethodGet, "/v1/cases/app_one-51", keyAppOne, "",
+		HeaderPerson, person, HeaderTenant, "tenant_a", HeaderReadTenants, "tenant_b"), http.StatusNotFound, errNotFound)
 }

@@ -1181,7 +1181,7 @@ func TestBrowserAttachmentLimits(t *testing.T) {
 	// 報告した本人は付けられる。種類は中身から判じたもので残す。
 	h := newAttachHarness(t)
 	h.ledger.itemFound = true
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001", TenantRef: "tenant_a"}
 	if w := asPerson(h, "u-1001", "", "a.png", "application/octet-stream", png); w.Code != http.StatusCreated {
 		t.Fatalf("本人が付けられない: %d (%s)", w.Code, w.Body.String())
 	}
@@ -1192,7 +1192,7 @@ func TestBrowserAttachmentLimits(t *testing.T) {
 	// 本人でない人は付けられない。置き場へも書かない。
 	h = newAttachHarness(t)
 	h.ledger.itemFound = true
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001", TenantRef: "tenant_a"}
 	wantError(t, asPerson(h, "u-2002", "", "a.png", "image/png", png), http.StatusForbidden, errRoleRequired)
 	if name, _, _ := h.files.snapshot(); name != "" {
 		t.Error("本人でないのに置き場へ書いている")
@@ -1209,14 +1209,14 @@ func TestBrowserAttachmentLimits(t *testing.T) {
 	// 枚数を使い切っていれば断る。
 	h = newAttachHarness(t)
 	h.ledger.itemFound = true
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001", TenantRef: "tenant_a"}
 	h.ledger.live = 5
 	wantError(t, asPerson(h, "u-1001", "", "a.png", "image/png", png), http.StatusConflict, errTooManyFiles)
 
 	// 画像でないものは、名乗りが image/png でも断る。
 	h = newAttachHarness(t)
 	h.ledger.itemFound = true
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: "u-1001", TenantRef: "tenant_a"}
 	wantError(t, asPerson(h, "u-1001", "", "a.png", "image/png", []byte("<html><script>x</script>")),
 		http.StatusUnsupportedMediaType, errUnsupportedFile)
 	if name, _, _ := h.files.snapshot(); name != "" {

@@ -605,7 +605,7 @@ func TestCaseDetailShape(t *testing.T) {
 // ほかの人には欄ごと出さない（名前も数も出さない）。
 func TestAttachmentsVisibleOnlyToReporterAndOperate(t *testing.T) {
 	h := newHarness(t)
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a"}
 	h.ledger.itemFound = true
 	h.ledger.extras = store.Extras{Attachments: []store.Attachment{{ID: 11, Filename: "a.png", Mime: "image/png", SizeBytes: 1}}}
 
@@ -680,7 +680,7 @@ func TestGetAttachment(t *testing.T) {
 	digest := func(b []byte) string { sum := sha256.Sum256(b); return hex.EncodeToString(sum[:]) }
 	setup := func() *harness {
 		h := newAttachHarness(t)
-		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person}
+		h.ledger.item = store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a"}
 		h.ledger.itemFound = true
 		h.ledger.attachFound = true
 		h.ledger.attachment = store.Attachment{

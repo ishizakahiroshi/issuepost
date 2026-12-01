@@ -127,6 +127,23 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	if c.id.present {
 		ch.ActorRef = c.id.person
 	}
+	// 「関わった案件だけ」の人は、開けない案件を書き換えられない（「無い」と答える）。
+	// 書き換えの応答は案件の全体を返すので、ここで止めないと詳細を読めてしまう。
+	if c.involvedOnly() {
+		kase, ok, err := s.ledger.GetCase(r.Context(), c.filter(), number)
+		if err == nil && ok {
+			ok, err = s.canSeeCase(r.Context(), c, kase)
+		}
+		if err != nil {
+			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
+		if !ok {
+			respond.Error(w, http.StatusNotFound, errNotFound)
+			return
+		}
+	}
 
 	got, events, found, err := s.ledger.UpdateCase(r.Context(), c.filter(), number, ch)
 	if err != nil {
@@ -146,7 +163,11 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		oplog.Str("status", got.Status),
 		oplog.Str("approval", got.ApprovalState),
 	)
-	respond.JSON(w, http.StatusOK, toItem(got, true))
+	item := toItem(got, true)
+	if c.involvedOnly() && !c.isReporter(got) {
+		item.ReporterRef = ""
+	}
+	respond.JSON(w, http.StatusOK, item)
 
 	// 状態・承認・担当が実際に変わったときだけ知らせる。期日だけの変更と、
 	// いまと同じ値を送られたとき（経緯が残らない）は知らせない。

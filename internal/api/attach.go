@@ -155,7 +155,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	// 全員の添付を止められる。
 	limited := c.id.present && !c.id.has(RoleOperate)
 	if limited {
-		if target.ReporterRef != c.id.person {
+		if !c.isReporter(target) {
 			s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errRoleRequired), oplog.Str("role", RoleOperate))
 			respond.Error(w, http.StatusForbidden, errRoleRequired)
 			return
@@ -337,7 +337,7 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 		return
 	}
-	if !found || !c.canSeeAttachments(target.ReporterRef) {
+	if !found || !c.canSeeAttachments(target) {
 		respond.Error(w, http.StatusNotFound, errNotFound)
 		return
 	}

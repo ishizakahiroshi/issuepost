@@ -72,10 +72,11 @@
 中継の口が `X-Issuepost-Read-Tenants`（Go の `Identity.ReadTenants`）で読める顧客を渡す。これも、人の識別子が
 渡す顧客のすべてで一意なときだけ使う。
 合言葉の `[[scopes]]` に `involved_only = true` を書くと、`operate` を持たない人には、関わった案件
-（報告した本人か「同じです」を押した案件）の詳細だけを返し、ほかの案件は「無い」と答える。一覧には番号・状態・
-題名だけを出して `locked` の印を付け（部品は押せない行にする）、報告した人・担当・発生した URL を出さない。
+（報告した本人か「同じです」を押した案件）の詳細だけを返し、ほかの案件は「無い」と答える（書き換えも同じ）。
+一覧には `locked` の印を付け（部品は押せない行にする）、報告した人・担当・発生した URL・元の ID・期日を出さない。
 報告した人の識別子は本人の案件にだけ残す。検知した異常は一覧にも出さない。既定では書かない（同じ顧客の人は
-どの案件の詳細も読める）。
+どの案件の詳細も読める）。**これは同じ顧客の中で、関わっていない案件がたまたま目に入らないようにする仕組みで、
+顧客の中の秘密を守る境界ではない。**同じ顧客の人は「同じです」を押せば、その案件の詳細を読める。
 報告の本文の `legacy_ref`（アプリ側の元の ID）と `promised_due`（約束した期日）は、
 アプリのサーバーだけが付けるものなので、ヘッダーがある要求では 400 で断る。
 **ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
@@ -192,7 +193,9 @@ if (!$public) {                                           // 識別子に改行�
   $headers[] = 'X-Issuepost-Person: ' . $user['id'];
   if (!empty($user['tenant'])) $headers[] = 'X-Issuepost-Tenant: ' . $user['tenant'];
   $headers[] = 'X-Issuepost-Roles: ' . implode(',', $user['roles']);  // approve / assign / operate
-  if (!empty($user['read_tenants'])) $headers[] = 'X-Issuepost-Read-Tenants: ' . implode(',', $user['read_tenants']);  // 任意
+  $reads = array_filter($user['read_tenants'] ?? [], fn($t) => is_string($t) && $t !== '' && strpbrk($t, ",\r\n") === false);
+  if (count($reads) !== count($user['read_tenants'] ?? [])) fail(500, 'identity_invalid');  // カンマ・改行を含む値は送らない
+  if ($reads) $headers[] = 'X-Issuepost-Read-Tenants: ' . implode(',', $reads);  // 任意
 }
 $query = $_SERVER['QUERY_STRING'] ?? '';
 $ch = curl_init(LEDGER . $rest . ($query === '' ? '' : "?$query"));

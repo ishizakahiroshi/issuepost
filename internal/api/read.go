@@ -198,11 +198,11 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		return
 	}
 	d := toDetail(c, extras)
-	if caller.involvedOnly() && c.ReporterRef != caller.id.person {
+	if caller.involvedOnly() && !caller.isReporter(c) {
 		// 「同じです」を押した人にも、報告した人の識別子は見せない。
 		d.ReporterRef = ""
 	}
-	if !caller.canSeeAttachments(c.ReporterRef) {
+	if !caller.canSeeAttachments(c) {
 		// 添付は、報告した本人と operate の役割の人だけに見せる。ほかの人には欄ごと出さない
 		// （名前も数も出さない。画面の写しには、書いた人以外の情報が写っていることがある）。
 		d.Attachments = nil
@@ -214,11 +214,19 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 //
 // 身元の無い呼び出し（アプリのサーバー・運営の合言葉）は今までどおり見られる。
 // 身元があるときは、報告した本人か operate の役割を持つ人だけ。
-func (c *caller) canSeeAttachments(reporterRef string) bool {
+func (c *caller) canSeeAttachments(kase store.Case) bool {
 	if !c.id.present {
 		return true
 	}
-	return c.id.has(RoleOperate) || (reporterRef != "" && c.id.person == reporterRef)
+	return c.id.has(RoleOperate) || c.isReporter(kase)
+}
+
+// isReporter は、見ている人がその案件を報告した本人かを返す。
+//
+// **人の識別子に加えて顧客も照合する。**読んでよい顧客（X-Issuepost-Read-Tenants）を渡す
+// アプリで、別の顧客に同じ識別子の別の人がいても、その人の案件を自分のものとして扱わない。
+func (c *caller) isReporter(kase store.Case) bool {
+	return c.id.present && kase.ReporterRef != "" && kase.ReporterRef == c.id.person && kase.TenantRef == c.id.tenant
 }
 
 // canSeeCase は、この呼び出しが案件の詳細を見てよいかを返す。
@@ -226,8 +234,12 @@ func (c *caller) canSeeAttachments(reporterRef string) bool {
 // 「関わった案件だけ」の範囲（involved_only）でなければ、範囲の中の案件はすべて見てよい。
 // その範囲では、報告した本人か「同じです」を押した人だけ。
 func (s *Server) canSeeCase(ctx context.Context, c *caller, kase store.Case) (bool, error) {
-	if !c.involvedOnly() || (kase.ReporterRef != "" && kase.ReporterRef == c.id.person) {
+	if !c.involvedOnly() || c.isReporter(kase) {
 		return true, nil
+	}
+	// 「同じです」は自分の顧客の案件にしか押せない（書く範囲）ので、他の顧客の案件は関わっていない。
+	if kase.TenantRef != c.id.tenant {
+		return false, nil
 	}
 	m, err := s.ledger.InvolvedCases(ctx, c.id.person, []uint64{kase.ID})
 	if err != nil {
@@ -245,8 +257,11 @@ func (s *Server) involvedIn(ctx context.Context, c *caller, cases []store.Case) 
 	out := make(map[uint64]bool, len(cases))
 	var ask []uint64
 	for _, kase := range cases {
-		if kase.ReporterRef != "" && kase.ReporterRef == c.id.person {
+		if c.isReporter(kase) {
 			out[kase.ID] = true
+			continue
+		}
+		if kase.TenantRef != c.id.tenant {
 			continue
 		}
 		ask = append(ask, kase.ID)
@@ -270,13 +285,16 @@ func (c *caller) listItem(kase store.Case, involved bool) caseItem {
 	if !c.involvedOnly() {
 		return item
 	}
-	if kase.ReporterRef != c.id.person {
+	if !c.isReporter(kase) {
 		item.ReporterRef = ""
 	}
 	if !involved {
 		item.Locked = true
 		item.AssigneeRef = nil
 		item.Place.URL = ""
+		item.LegacyRef = ""
+		item.PromisedDue = ""
+		item.HoldUntil = ""
 	}
 	return item
 }
