@@ -7,8 +7,10 @@ bug, request, question or note a person typed — to a single endpoint. The ledg
 all in one table, tells you who is waiting on whom, and shows you where the trouble is
 concentrated.
 
-> **Status: early design.** Nothing is implemented yet. The name is reserved and the shape
-> is being written down first.
+> **Status: design written, ingest implemented.** The contract is in
+> **[docs/design.md](docs/design.md)** (written in Japanese) and the schema in **[sql/](sql/)**.
+> The ingest endpoints and their storage are implemented. The shared report window, the
+> per-app relay and notifications are designed but not implemented yet.
 
 ## The problem
 
@@ -35,7 +37,13 @@ Splitting it further does not help. **One case is one thing, so it should live i
 - **Links, not copies.** A record can point at the commit that fixed it and the document that
   explains it.
 - **Failing to send is never silent.** If a report cannot reach the ledger, the app says so
-  and retries later. It never tells the user "received" when it was dropped.
+  on the spot and keeps the text on screen. It never tells the user "received" when it was dropped.
+- **One window for every app.** The report window and the list are a single component the
+  ledger hands out. Each app loads it with one line and adds a small relay of its own, so the
+  browser never holds the ledger's token and a fix to the window reaches every app at once.
+- **People hear back without setting anything up.** When a case changes, the ledger tells the
+  person who reported it (and everyone who said "same here") through a relay that finds their
+  chat address from their ID. Only people the relay cannot reach register an address, once.
 
 ## Ingest
 
@@ -44,8 +52,9 @@ same payload shape for every app and every kind of report.
 
 ## Status and roadmap
 
-Design first, then a reference implementation and a dashboard. Follow the repository for
-progress. Issues and discussion are welcome once the design document lands.
+The design has landed: see **[docs/design.md](docs/design.md)**. The ingest endpoints are in
+place; next are the shared window component, the relay that apps put in front of it, and
+notifications (design §4, §5 and §8). Issues and discussion are welcome.
 
 ## License
 
