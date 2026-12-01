@@ -1,0 +1,820 @@
+/*
+ * issuepost の部品の見た目。**すべての規則は .issuepost の下に置く。**
+ * .issuepost は、部品がページへ入れる要素の一番上（窓の重ね・未読の数）に必ず付いている。
+ * 載せるページの規則とぶつからず、ページの並びも崩さない（窓は position: fixed で重ねるだけ）。
+ *
+ * 載せるアプリは、次の変数を :root か .issuepost に書けば色と形を合わせられる。
+ *   --issuepost-accent        主な色（送るボタン・選んだ枠・フォーカスの輪）
+ *   --issuepost-accent-text   主な色の上の文字の色
+ *   --issuepost-bg            窓の背景
+ *   --issuepost-surface       窓の中の一段違う面
+ *   --issuepost-text          文字
+ *   --issuepost-muted         補足の文字
+ *   --issuepost-border        枠線
+ *   --issuepost-danger        失敗の色
+ *   --issuepost-ok            成功の色
+ *   --issuepost-drop          画像を持ってきている間の枠の色（既定は主な色）
+ *   --issuepost-badge-bg      未読の数の背景
+ *   --issuepost-badge-text    未読の数の文字
+ *   --issuepost-radius        角の丸み
+ *   --issuepost-font          文字の形
+ *   --issuepost-z-index       窓の重なりの順
+ */
+
+.issuepost {
+  --ip-accent: var(--issuepost-accent, #1f5fbf);
+  --ip-accent-text: var(--issuepost-accent-text, #ffffff);
+  --ip-bg: var(--issuepost-bg, #ffffff);
+  --ip-surface: var(--issuepost-surface, #f5f7fa);
+  --ip-text: var(--issuepost-text, #1f2328);
+  --ip-muted: var(--issuepost-muted, #59636e);
+  --ip-border: var(--issuepost-border, #c9d1d9);
+  --ip-danger: var(--issuepost-danger, #b42318);
+  --ip-ok: var(--issuepost-ok, #1a7f37);
+  --ip-drop: var(--issuepost-drop, var(--issuepost-accent, #1f5fbf));
+  --ip-badge-bg: var(--issuepost-badge-bg, #d1242f);
+  --ip-badge-text: var(--issuepost-badge-text, #ffffff);
+  --ip-radius: var(--issuepost-radius, 8px);
+  --ip-font: var(--issuepost-font, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif);
+  --ip-z: var(--issuepost-z-index, 2147483000);
+}
+
+.issuepost,
+.issuepost *,
+.issuepost *::before,
+.issuepost *::after {
+  box-sizing: border-box;
+}
+
+/* 状態は hidden 属性で持つ。下の規則がどの display を書いても、hidden が勝つ */
+.issuepost[hidden],
+.issuepost [hidden] {
+  display: none !important;
+}
+
+/* ---- 窓の重ね ---- */
+
+.issuepost.issuepost-layer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--ip-z);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 16px;
+  font-family: var(--ip-font);
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.6;
+  letter-spacing: normal;
+  color: var(--ip-text);
+  text-align: left;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* 撮る間は窓を隠す（見えない要素は撮られず、押せもしない） */
+.issuepost.issuepost-layer.issuepost-capturing {
+  visibility: hidden;
+}
+
+.issuepost .issuepost-backdrop {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.issuepost .issuepost-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 640px;
+  max-height: calc(100vh - 32px);
+  margin: 0;
+  overflow: hidden;
+  background: var(--ip-bg);
+  color: var(--ip-text);
+  border: 1px solid var(--ip-border);
+  border-radius: var(--ip-radius);
+  box-shadow: 0 12px 40px rgba(15, 23, 42, 0.25);
+}
+
+@supports (max-height: 100dvh) {
+  .issuepost .issuepost-dialog {
+    max-height: calc(100dvh - 32px);
+  }
+}
+
+/* 画像を持ってきている間: 窓の枠と画像の枠の色を変える */
+.issuepost .issuepost-dialog.issuepost-dragging {
+  border-color: var(--ip-drop);
+  box-shadow: 0 0 0 3px var(--ip-drop), 0 12px 40px rgba(15, 23, 42, 0.25);
+}
+
+.issuepost .issuepost-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--ip-border);
+}
+
+.issuepost .issuepost-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.issuepost .issuepost-dialog-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--ip-border);
+  background: var(--ip-bg);
+}
+
+/* ---- 文字 ---- */
+
+.issuepost h2,
+.issuepost h3,
+.issuepost h4,
+.issuepost p,
+.issuepost ul,
+.issuepost dl,
+.issuepost dd {
+  margin: 0;
+  padding: 0;
+}
+
+.issuepost ul {
+  list-style: none;
+}
+
+.issuepost .issuepost-title {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: inherit;
+}
+
+.issuepost .issuepost-subtitle {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: inherit;
+}
+
+.issuepost .issuepost-note {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.issuepost .issuepost-sr {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---- ボタンと入力 ---- */
+
+.issuepost .issuepost-btn,
+.issuepost .issuepost-icon-btn,
+.issuepost .issuepost-drop,
+.issuepost .issuepost-row,
+.issuepost .issuepost-seg,
+.issuepost .issuepost-thumb-remove {
+  -webkit-appearance: none;
+  appearance: none;
+  margin: 0;
+  font: inherit;
+  letter-spacing: normal;
+  text-transform: none;
+  cursor: pointer;
+}
+
+.issuepost .issuepost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 16px;
+  border: 1px solid var(--ip-border);
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-bg);
+  color: var(--ip-text);
+  font-size: 15px;
+  line-height: 1.3;
+  text-decoration: none;
+}
+
+.issuepost .issuepost-btn:hover:not(:disabled) {
+  background: var(--ip-surface);
+}
+
+.issuepost .issuepost-btn-primary {
+  border-color: var(--ip-accent);
+  background: var(--ip-accent);
+  color: var(--ip-accent-text);
+  font-weight: 600;
+}
+
+.issuepost .issuepost-btn-primary:hover:not(:disabled) {
+  background: var(--ip-accent);
+  filter: brightness(0.92);
+}
+
+.issuepost .issuepost-btn-small {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+
+.issuepost .issuepost-btn:disabled,
+.issuepost .issuepost-icon-btn:disabled,
+.issuepost .issuepost-drop:disabled,
+.issuepost .issuepost-seg:disabled,
+.issuepost .issuepost-thumb-remove:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.issuepost .issuepost-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ip-muted);
+  font-size: 22px;
+  line-height: 1;
+}
+
+.issuepost .issuepost-icon-btn:hover:not(:disabled) {
+  background: var(--ip-surface);
+  color: var(--ip-text);
+}
+
+.issuepost .issuepost-field {
+  margin: 0 0 14px;
+}
+
+.issuepost .issuepost-label {
+  display: block;
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.issuepost .issuepost-req {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--ip-danger);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  vertical-align: 1px;
+}
+
+.issuepost .issuepost-input {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--ip-border);
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-bg);
+  color: var(--ip-text);
+  font: inherit;
+  /* 16px 未満だと、スマートフォンのブラウザが入力のたびに拡大する */
+  font-size: 16px;
+  line-height: 1.5;
+  box-shadow: none;
+}
+
+.issuepost .issuepost-input[aria-invalid="true"] {
+  border-color: var(--ip-danger);
+}
+
+.issuepost .issuepost-textarea {
+  min-height: 120px;
+  resize: vertical;
+}
+
+.issuepost .issuepost-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+
+.issuepost .issuepost-check {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--ip-accent);
+}
+
+/* キーボードで動かしているときは、どこにいるかを必ず見せる */
+.issuepost :focus {
+  outline: 3px solid var(--ip-accent);
+  outline-offset: 2px;
+}
+
+.issuepost :focus:not(:focus-visible) {
+  outline: none;
+}
+
+.issuepost .issuepost-input:focus {
+  border-color: var(--ip-accent);
+}
+
+.issuepost .issuepost-dialog:focus,
+.issuepost .issuepost-detail-title:focus {
+  outline: none;
+}
+
+/* ---- 知らせ ---- */
+
+.issuepost .issuepost-msg {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--ip-border);
+  border-left-width: 4px;
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-surface);
+  font-size: 14px;
+}
+
+.issuepost .issuepost-msg p + p {
+  margin-top: 4px;
+}
+
+.issuepost .issuepost-msg .issuepost-btn {
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-msg-error {
+  border-color: var(--ip-danger);
+  color: var(--ip-danger);
+}
+
+.issuepost .issuepost-msg-ok {
+  border-color: var(--ip-ok);
+}
+
+.issuepost .issuepost-result {
+  padding: 14px 16px;
+  border: 1px solid var(--ip-border);
+  border-left-width: 4px;
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-surface);
+}
+
+.issuepost .issuepost-result.issuepost-msg-ok {
+  border-color: var(--ip-ok);
+}
+
+.issuepost .issuepost-result.issuepost-msg-error {
+  border-color: var(--ip-danger);
+}
+
+.issuepost .issuepost-result-main {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ip-text);
+}
+
+/* ---- 同じ画面の案件 ---- */
+
+.issuepost .issuepost-same {
+  margin: 0 0 16px;
+  padding: 12px;
+  border: 1px solid var(--ip-border);
+  border-radius: var(--ip-radius);
+  background: var(--ip-surface);
+}
+
+.issuepost .issuepost-same-list {
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-same-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--ip-border);
+}
+
+.issuepost .issuepost-same-item:first-child {
+  border-top: 0;
+}
+
+.issuepost .issuepost-same-item .issuepost-msg {
+  flex: 1 1 100%;
+  margin-top: 4px;
+}
+
+.issuepost .issuepost-same-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.issuepost .issuepost-same-title {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.issuepost .issuepost-same-done {
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-number {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-pill {
+  display: inline-block;
+  padding: 0 8px;
+  border: 1px solid var(--ip-border);
+  border-radius: 999px;
+  background: var(--ip-bg);
+  font-size: 12px;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
+/* ---- 画像 ---- */
+
+.issuepost .issuepost-images {
+  margin: 0 0 4px;
+}
+
+.issuepost .issuepost-images-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.issuepost .issuepost-count {
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  padding: 16px 12px;
+  border: 2px dashed var(--ip-border);
+  border-radius: var(--ip-radius);
+  background: var(--ip-surface);
+  color: var(--ip-text);
+  text-align: center;
+}
+
+.issuepost .issuepost-drop:hover:not(:disabled) {
+  border-color: var(--ip-accent);
+}
+
+.issuepost .issuepost-dragging .issuepost-drop {
+  border-style: solid;
+  border-color: var(--ip-drop);
+  color: var(--ip-drop);
+}
+
+.issuepost .issuepost-drop-main {
+  font-weight: 600;
+}
+
+.issuepost .issuepost-drop-sub {
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-thumb {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  border: 1px solid var(--ip-border);
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-surface);
+  overflow: hidden;
+}
+
+.issuepost .issuepost-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: cover;
+}
+
+.issuepost .issuepost-thumb-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.75);
+  color: #ffffff;
+  font-size: 16px;
+  line-height: 28px;
+  text-align: center;
+}
+
+.issuepost .issuepost-capture-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* ---- 一覧 ---- */
+
+.issuepost .issuepost-segs {
+  display: inline-flex;
+  margin: 0 0 12px;
+  border: 1px solid var(--ip-border);
+  border-radius: calc(var(--ip-radius) - 2px);
+  overflow: hidden;
+}
+
+.issuepost .issuepost-seg {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  border-left: 1px solid var(--ip-border);
+  background: var(--ip-bg);
+  color: var(--ip-text);
+  font-size: 14px;
+}
+
+.issuepost .issuepost-seg:first-child {
+  border-left: 0;
+}
+
+.issuepost .issuepost-seg[aria-pressed="true"] {
+  background: var(--ip-accent);
+  color: var(--ip-accent-text);
+  font-weight: 600;
+}
+
+.issuepost .issuepost-rows > li + li {
+  margin-top: 6px;
+}
+
+.issuepost .issuepost-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--ip-border);
+  border-radius: calc(var(--ip-radius) - 2px);
+  background: var(--ip-bg);
+  color: var(--ip-text);
+  text-align: left;
+}
+
+.issuepost .issuepost-row:hover {
+  border-color: var(--ip-accent);
+}
+
+.issuepost .issuepost-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.issuepost .issuepost-row-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.issuepost .issuepost-row-meta {
+  font-size: 13px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-unread {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ip-badge-bg);
+}
+
+.issuepost .issuepost-empty {
+  padding: 12px 0;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-more {
+  margin-top: 12px;
+}
+
+/* ---- 詳細 ---- */
+
+.issuepost .issuepost-detail-title {
+  margin: 12px 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.issuepost .issuepost-dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+
+.issuepost .issuepost-dl dt {
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-dl dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.issuepost .issuepost-section {
+  margin: 0 0 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ip-border);
+}
+
+.issuepost .issuepost-reply + .issuepost-reply {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--ip-border);
+}
+
+.issuepost .issuepost-reply-meta {
+  font-size: 12px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-files li {
+  font-size: 14px;
+}
+
+.issuepost .issuepost-action {
+  margin: 0 0 14px;
+}
+
+.issuepost .issuepost-action .issuepost-field {
+  margin-bottom: 6px;
+}
+
+.issuepost .issuepost-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.issuepost .issuepost-confirm {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ip-danger);
+  border-radius: calc(var(--ip-radius) - 2px);
+}
+
+.issuepost .issuepost-confirm p {
+  margin-bottom: 8px;
+}
+
+.issuepost .issuepost-endpoint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+}
+
+/* ---- 未読の数（アプリの入口の横） ---- */
+
+.issuepost.issuepost-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.6em;
+  height: 1.6em;
+  margin: 0 0 0 0.35em;
+  padding: 0 0.45em;
+  border-radius: 999px;
+  background: var(--ip-badge-bg);
+  color: var(--ip-badge-text);
+  font-family: var(--ip-font);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+/* ---- 狭い画面（375px でも読める・押せる） ---- */
+
+@media (max-width: 480px) {
+  .issuepost.issuepost-layer {
+    align-items: stretch;
+    padding: 0;
+  }
+
+  .issuepost .issuepost-dialog {
+    max-width: none;
+    max-height: none;
+    height: 100%;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .issuepost .issuepost-dialog-head,
+  .issuepost .issuepost-dialog-foot {
+    padding: 10px 12px;
+  }
+
+  .issuepost .issuepost-dialog-body {
+    padding: 12px;
+  }
+
+  .issuepost .issuepost-dialog-foot .issuepost-btn {
+    flex: 1 1 0;
+  }
+
+  .issuepost .issuepost-dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .issuepost .issuepost-dl dd {
+    margin-bottom: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .issuepost *,
+  .issuepost *::before,
+  .issuepost *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
