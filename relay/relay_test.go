@@ -65,6 +65,14 @@ func newRelay(t *testing.T, u *upstream, mutate func(*Config)) http.Handler {
 	return h
 }
 
+// sameSite は部品が同じサイトから書き込むときに付くヘッダー（JSON の本文）。
+var sameSite = []string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}
+
+// write は部品と同じヘッダーで書き込む。
+func write(h http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	return do(h, method, path, body, append(append([]string{}, sameSite...), headers...)...)
+}
+
 func do(h http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	for i := 0; i+1 < len(headers); i += 2 {
@@ -81,8 +89,7 @@ func TestForwardsWithIdentity(t *testing.T) {
 	u := newUpstream(t)
 	h := newRelay(t, u, nil)
 	body := `{"status":"done","actor_ref":"u-9999"}`
-	w := do(h, http.MethodPatch, "/kaizen/v1/cases/app_one-12?x=1", body,
-		"Content-Type", "application/json",
+	w := write(h, http.MethodPatch, "/kaizen/v1/cases/app_one-12?x=1", body,
 		"Authorization", "Bearer browser-supplied",
 		"Cookie", "session=abc",
 		HeaderPerson, "u-9999",
@@ -114,6 +121,9 @@ func TestForwardsWithIdentity(t *testing.T) {
 	}
 	if r.Header.Get("Content-Type") != "application/json" {
 		t.Error("本文の種類を送っていない")
+	}
+	if r.Header.Get("X-Requested-With") != "" || r.Header.Get("Sec-Fetch-Site") != "" {
+		t.Errorf("ブラウザの確かめ用のヘッダーを台帳へ送っている: %v", r.Header)
 	}
 	if u.body != body {
 		t.Errorf("本文を読み替えている: %q", u.body)
@@ -168,7 +178,12 @@ func TestOnlyListedRoutes(t *testing.T) {
 		{http.MethodPost, "/kaizen/v1/people/me/notify/test"},
 	}
 	for _, c := range allowed {
-		if w := do(h, c.method, c.path, ""); w.Code != http.StatusOK {
+		ct := "application/json"
+		if strings.HasSuffix(c.path, "/attachments") {
+			ct = "multipart/form-data; boundary=x"
+		}
+		w := do(h, c.method, c.path, "", "Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", ct)
+		if w.Code != http.StatusOK {
 			t.Errorf("%s %s: 通るはずが %d", c.method, c.path, w.Code)
 		}
 	}
@@ -187,7 +202,7 @@ func TestOnlyListedRoutes(t *testing.T) {
 		{http.MethodGet, "/kaizen/v1/cases/app_one-12/extra"}, // 一覧に無い
 	}
 	for _, c := range denied {
-		w := do(h, c.method, c.path, "")
+		w := write(h, c.method, c.path, "")
 		if w.Code != http.StatusNotFound {
 			t.Errorf("%s %s: 通してはいけない口が %d", c.method, c.path, w.Code)
 		}
@@ -260,14 +275,14 @@ func TestRedirectNotFollowed(t *testing.T) {
 func TestBodyLimit(t *testing.T) {
 	u := newUpstream(t)
 	h := newRelay(t, u, func(c *Config) { c.MaxBodyBytes = 16 })
-	w := do(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 17))
+	w := write(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 17))
 	if w.Code != http.StatusRequestEntityTooLarge {
 		t.Errorf("上限を超えた本文を通した: %d", w.Code)
 	}
 	if u.hits.Load() != 0 {
 		t.Error("上限を超えた本文を台帳へ送った")
 	}
-	if w := do(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 16)); w.Code != http.StatusOK {
+	if w := write(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 16)); w.Code != http.StatusOK {
 		t.Errorf("上限ちょうどが通らない: %d", w.Code)
 	}
 }
@@ -301,6 +316,103 @@ func TestLedgerFailures(t *testing.T) {
 	}
 }
 
+// よそのサイトからの書き込みを通さない。身元を引く前・台帳へ送る前に止める。
+func TestCrossSiteWritesRejected(t *testing.T) {
+	cases := []struct {
+		name    string
+		path    string
+		headers []string
+		want    int
+	}{
+		{"よそのサイト", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "cross-site", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}, http.StatusForbidden},
+		{"同じサイトの別の起点", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-site", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}, http.StatusForbidden},
+		{"Sec-Fetch-Site が無く Origin がよそ", "/kaizen/v1/cases",
+			[]string{"Origin", "https://evil.example.net", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}, http.StatusForbidden},
+		{"Sec-Fetch-Site も Origin も無い", "/kaizen/v1/cases",
+			[]string{"X-Requested-With", RequestedWith, "Content-Type", "application/json"}, http.StatusForbidden},
+		{"Origin が null", "/kaizen/v1/cases",
+			[]string{"Origin", "null", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}, http.StatusForbidden},
+		{"X-Requested-With が無い", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "Content-Type", "application/json"}, http.StatusForbidden},
+		{"X-Requested-With が違う", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", "XMLHttpRequest", "Content-Type", "application/json"}, http.StatusForbidden},
+		{"本文が text/plain", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "text/plain"}, http.StatusUnsupportedMediaType},
+		{"本文がフォーム", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "application/x-www-form-urlencoded"}, http.StatusUnsupportedMediaType},
+		{"本文の種類が無い", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith}, http.StatusUnsupportedMediaType},
+		{"添付の口以外で multipart", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "multipart/form-data; boundary=x"}, http.StatusUnsupportedMediaType},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u := newUpstream(t)
+			var identified atomic.Int32
+			h := newRelay(t, u, func(cfg *Config) {
+				cfg.AllowedOrigins = []string{"https://app-one.example.com"}
+				cfg.Identify = func(r *http.Request) (Identity, error) {
+					identified.Add(1)
+					return signedIn(r)
+				}
+			})
+			w := do(h, http.MethodPost, c.path, `{"kind":"bug"}`, c.headers...)
+			if w.Code != c.want {
+				t.Errorf("status が違う: got %d want %d (%s)", w.Code, c.want, w.Body.String())
+			}
+			if identified.Load() != 0 || u.hits.Load() != 0 {
+				t.Errorf("断る前に身元を引いたか台帳へ送った: %d %d", identified.Load(), u.hits.Load())
+			}
+		})
+	}
+}
+
+// 同じサイトからの書き込みは通る。Sec-Fetch-Site の無いブラウザは Origin がアプリ自身なら通る。
+// 添付の口だけは multipart を通す。
+func TestSameSiteWritesAllowed(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) { c.AllowedOrigins = []string{"https://App-One.example.com:443"} })
+	for _, c := range []struct {
+		name, path string
+		headers    []string
+	}{
+		{"Sec-Fetch-Site が same-origin", "/kaizen/v1/cases",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "application/json; charset=utf-8"}},
+		{"Origin がアプリ自身", "/kaizen/v1/cases",
+			[]string{"Origin", "https://app-one.example.com", "X-Requested-With", RequestedWith, "Content-Type", "application/json"}},
+		{"添付は multipart", "/kaizen/v1/cases/app_one-12/attachments",
+			[]string{"Sec-Fetch-Site", "same-origin", "X-Requested-With", RequestedWith, "Content-Type", "multipart/form-data; boundary=x"}},
+	} {
+		if w := do(h, http.MethodPost, c.path, "{}", c.headers...); w.Code != http.StatusOK {
+			t.Errorf("%s: 通るはずが %d (%s)", c.name, w.Code, w.Body.String())
+		}
+	}
+	// 読み出し（GET）は確かめない。よそのページは応答を読めない（CORS を許していない）。
+	if w := do(h, http.MethodGet, "/kaizen/v1/cases", ""); w.Code != http.StatusOK {
+		t.Errorf("読み出しが止まっている: %d", w.Code)
+	}
+}
+
+// 部品は既読と試しの 1 通を、JSON の種類と空の本文で送る。そのまま通す。
+func TestEmptyJSONBody(t *testing.T) {
+	u := newUpstream(t)
+	u.h = func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }
+	h := newRelay(t, u, nil)
+	for _, path := range []string{"/kaizen/v1/cases/app_one-12/reads", "/kaizen/v1/people/me/notify/test"} {
+		w := write(h, http.MethodPost, path, "")
+		if w.Code != http.StatusNoContent {
+			t.Errorf("%s: 空の本文が通らない: %d (%s)", path, w.Code, w.Body.String())
+		}
+		u.mu.Lock()
+		if u.body != "" || u.last.Header.Get("Content-Type") != "application/json" || u.last.Header.Get(HeaderPerson) != "u-1001" {
+			t.Errorf("%s: 台帳へ送った形が違う: %q %v", path, u.body, u.last.Header)
+		}
+		u.mu.Unlock()
+	}
+}
+
 // 身元の値に改行などがあれば送らない（ヘッダーを足されないように）。
 func TestIdentityWithControlChars(t *testing.T) {
 	u := newUpstream(t)
@@ -326,6 +438,10 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn, Base: "kaizen"},
 		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn, Base: "/kaizen/"},
 		{LedgerURL: "not a url", Token: testToken, Identify: signedIn},
+		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn,
+			AllowedOrigins: []string{"https://app-one.example.com/kaizen"}}, // 起点に道が付いている
+		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn,
+			AllowedOrigins: []string{"http://app-one.example.com"}}, // 平文の起点
 	} {
 		if _, err := New(c); err == nil {
 			t.Errorf("作ってはいけない口ができた: %+v", c)

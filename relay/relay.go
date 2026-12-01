@@ -12,6 +12,11 @@
 // （reporter_ref・actor_ref・author_ref など）は、身元のヘッダーがあるときに台帳が捨てて
 // ヘッダーの人に置き換える。
 //
+// **書き込み（GET・HEAD 以外）は、よそのサイトから来ていないことを確かめてから通す。**
+// 人を決めるのはアプリのログイン（Cookie）なので、確かめないと、よそのページがログイン中の
+// 人として書き込める。Sec-Fetch-Site が same-origin（無いブラウザでは Origin がアプリ自身）で、
+// X-Requested-With: issuepost があり、本文が JSON（添付だけは multipart）のときだけ通す。
+//
 // この口がしてよいのは、決まった口だけを通すことと、大きさの上限で止めることだけ。
 // 中身を読み替えたり、溜めて後で送ったりはしない（§3「送れなかったとき」）。
 //
@@ -31,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -81,6 +87,10 @@ type Config struct {
 	// Identify はアプリのログインの状態から見ている人を返す。エラーなら 401。
 	// **ブラウザが送ってきた値（ヘッダー・本文・問い合わせ文字列）から作らない。**
 	Identify func(*http.Request) (Identity, error)
+	// AllowedOrigins はアプリ自身の起点（例 https://app-one.example.com）。
+	// Sec-Fetch-Site を送らないブラウザからの書き込みは、Origin がこのどれかと一致したときだけ通す。
+	// 空なら、Sec-Fetch-Site: same-origin の書き込みだけを通す。
+	AllowedOrigins []string
 	// MaxBodyBytes は本文の上限。0 なら DefaultMaxBodyBytes。
 	MaxBodyBytes int64
 	// Timeout は台帳へ送る 1 回の待ち時間。0 なら DefaultTimeout。
@@ -90,35 +100,42 @@ type Config struct {
 }
 
 // route は通してよい口 1 つ。public はログインしていなくても通す（部品のファイルだけ）。
+// multipart は本文に multipart/form-data を許す（添付の口だけ）。
 type route struct {
-	method   string
-	segments []string // "{n}" は案件番号 1 つに当たる
-	public   bool
+	method    string
+	segments  []string // "{n}" は案件番号 1 つに当たる
+	public    bool
+	multipart bool
 }
 
 // routes は部品が使う口の一覧（取り決め 2 と、既存の口のうち部品が使うもの）。
 // **ここに無い口は通さない。**関連（links）・添付の削除・人の名指し（/v1/people/{ref}）・
 // 生きているか（health）は、部品が使わないので通さない。
 var routes = []route{
-	{http.MethodGet, seg("v1/component.js"), true},
-	{http.MethodHead, seg("v1/component.js"), true},
-	{http.MethodGet, seg("v1/component.css"), true},
-	{http.MethodHead, seg("v1/component.css"), true},
-	{http.MethodGet, seg("v1/vocab"), false},
-	{http.MethodGet, seg("v1/cases"), false},
-	{http.MethodPost, seg("v1/cases"), false},
-	{http.MethodGet, seg("v1/cases/{n}"), false},
-	{http.MethodPatch, seg("v1/cases/{n}"), false},
-	{http.MethodPost, seg("v1/cases/{n}/people"), false},
-	{http.MethodPost, seg("v1/cases/{n}/replies"), false},
-	{http.MethodPost, seg("v1/cases/{n}/attachments"), false},
-	{http.MethodPost, seg("v1/cases/{n}/reads"), false},
-	{http.MethodGet, seg("v1/people/me"), false},
-	{http.MethodGet, seg("v1/people/me/unread"), false},
-	{http.MethodGet, seg("v1/people/me/notify"), false},
-	{http.MethodPut, seg("v1/people/me/notify"), false},
-	{http.MethodPost, seg("v1/people/me/notify/test"), false},
+	{http.MethodGet, seg("v1/component.js"), true, false},
+	{http.MethodHead, seg("v1/component.js"), true, false},
+	{http.MethodGet, seg("v1/component.css"), true, false},
+	{http.MethodHead, seg("v1/component.css"), true, false},
+	{http.MethodGet, seg("v1/vocab"), false, false},
+	{http.MethodGet, seg("v1/cases"), false, false},
+	{http.MethodPost, seg("v1/cases"), false, false},
+	{http.MethodGet, seg("v1/cases/{n}"), false, false},
+	{http.MethodPatch, seg("v1/cases/{n}"), false, false},
+	{http.MethodPost, seg("v1/cases/{n}/people"), false, false},
+	{http.MethodPost, seg("v1/cases/{n}/replies"), false, false},
+	{http.MethodPost, seg("v1/cases/{n}/attachments"), false, true},
+	{http.MethodPost, seg("v1/cases/{n}/reads"), false, false},
+	{http.MethodGet, seg("v1/people/me"), false, false},
+	{http.MethodGet, seg("v1/people/me/unread"), false, false},
+	{http.MethodGet, seg("v1/people/me/notify"), false, false},
+	{http.MethodPut, seg("v1/people/me/notify"), false, false},
+	{http.MethodPost, seg("v1/people/me/notify/test"), false, false},
 }
+
+// RequestedWith は部品がすべての要求に付ける X-Requested-With の値。
+// よそのサイトのページは、事前確認（preflight）なしにこのヘッダーを付けられない。
+// **台帳へは送らない**（送るヘッダーの一覧に入れていない）。
+const RequestedWith = "issuepost"
 
 func seg(p string) []string { return strings.Split(p, "/") }
 
@@ -137,12 +154,15 @@ const (
 	errLedgerUnreachable = "ledger_unreachable"
 	errLedgerTimeout     = "ledger_timeout"
 	errIdentityInvalid   = "identity_invalid"
+	errCrossSite         = "cross_site_request"
+	errMediaType         = "unsupported_media_type"
 )
 
 type handler struct {
 	ledger   *url.URL
 	token    string
 	base     string
+	origins  map[string]bool
 	identify func(*http.Request) (Identity, error)
 	maxBody  int64
 	timeout  time.Duration
@@ -171,6 +191,14 @@ func New(cfg Config) (http.Handler, error) {
 	if cfg.MaxBodyBytes < 0 || cfg.Timeout < 0 {
 		return nil, fmt.Errorf("relay: MaxBodyBytes と Timeout は 0 以上にする")
 	}
+	origins := make(map[string]bool, len(cfg.AllowedOrigins))
+	for _, o := range cfg.AllowedOrigins {
+		norm, ok := normalizeOrigin(o)
+		if !ok {
+			return nil, fmt.Errorf("relay: AllowedOrigins は https://host[:port] の形だけを書く")
+		}
+		origins[norm] = true
+	}
 	maxBody := cfg.MaxBodyBytes
 	if maxBody == 0 {
 		maxBody = DefaultMaxBodyBytes
@@ -187,6 +215,7 @@ func New(cfg Config) (http.Handler, error) {
 		ledger:   u,
 		token:    cfg.Token,
 		base:     cfg.Base,
+		origins:  origins,
 		identify: cfg.Identify,
 		maxBody:  maxBody,
 		timeout:  timeout,
@@ -215,6 +244,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rt == nil {
 		writeError(w, http.StatusNotFound, errNotFound)
 		return
+	}
+
+	// 書き込みは、よそのサイトから来ていないことを確かめてから。
+	// **人を決めるのはアプリのログイン（Cookie）なので、確かめないと、よそのページが
+	// ログイン中の人として書き込める。**身元を引く前・台帳へ送る前に止める。
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if status, code := h.checkWrite(r, rt); code != "" {
+			writeError(w, status, code)
+			return
+		}
 	}
 
 	var id Identity
@@ -291,6 +330,67 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(res.StatusCode)
 	_, _ = io.Copy(w, res.Body)
+}
+
+// checkWrite は GET・HEAD 以外の要求を確かめる（取り決め 1「よそのサイトからの書き込みを通さない」）。
+// 3 つがそろったときだけ通す。code が空なら通す。
+//
+//  1. Sec-Fetch-Site が same-origin。このヘッダーが無いブラウザでは、Origin がアプリ自身と一致。
+//     どちらも無ければ断る
+//  2. X-Requested-With: issuepost がある
+//  3. Content-Type が application/json。添付の口だけは multipart/form-data
+func (h *handler) checkWrite(r *http.Request, rt *route) (int, string) {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		if !strings.EqualFold(site, "same-origin") {
+			return http.StatusForbidden, errCrossSite
+		}
+	} else {
+		origin, ok := normalizeOrigin(r.Header.Get("Origin"))
+		if !ok || !h.origins[origin] {
+			return http.StatusForbidden, errCrossSite
+		}
+	}
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Requested-With")), RequestedWith) {
+		return http.StatusForbidden, errCrossSite
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	switch {
+	case err != nil:
+		return http.StatusUnsupportedMediaType, errMediaType
+	case mediaType == "application/json":
+	case mediaType == "multipart/form-data" && rt.multipart:
+	default:
+		return http.StatusUnsupportedMediaType, errMediaType
+	}
+	return 0, ""
+}
+
+// normalizeOrigin は起点を比べる形（小文字の scheme://host[:port]、既定のポートは書かない）にする。
+func normalizeOrigin(v string) (string, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" || v == "null" {
+		return "", false
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Host == "" || u.User != nil || (u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" || u.Fragment != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && !(scheme == "http" && isLoopback(u.Hostname())) {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host, true
 }
 
 // readBody は本文を上限まで読む。超えたら 413 を返し、台帳へは送らない。

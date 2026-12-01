@@ -29,6 +29,15 @@
    送るヘッダーは `Content-Type`・`Accept`・`If-None-Match` だけにする（並べたもの以外は送らない）
 5. **転送（リダイレクト）を追わない。**時間の上限と、本文の大きさの上限を持つ
 6. ログインしていない人の要求は 401 で返す（部品のファイル 2 つだけは、ログインが無くても通してよい）
+7. **よそのサイトからの書き込みを通さない。**中継の口はアプリのログイン（Cookie）で人を決めるので、
+   確かめないと、よそのページがログイン中の人として書き込める。GET・HEAD 以外は、次の 3 つが
+   そろったときだけ通す。**身元を引く前・台帳へ送る前に**確かめる
+   - `Sec-Fetch-Site` が `same-origin`。このヘッダーを送らないブラウザでは、`Origin` がアプリ自身の起点と一致。
+     どちらも無ければ 403
+   - `X-Requested-With: issuepost` がある（部品がすべての要求に付ける。無ければ 403）。
+     これは `X-Issuepost-*` ではないので捨てる対象ではないが、台帳へは送らない
+   - `Content-Type` が `application/json`（本文が空でもこの種類で来る）。`multipart/form-data` は
+     `POST /v1/cases/{番号}/attachments` だけ。それ以外は 415
 
 ### 本文は読み替えない
 
@@ -66,6 +75,8 @@ h, err := relay.New(relay.Config{
 	LedgerURL: "https://ledger.example.com",
 	Token:     os.Getenv("ISSUEPOST_TOKEN"), // アプリのサーバーの設定から
 	Base:      "/kaizen",
+	// アプリ自身の起点。Sec-Fetch-Site を送らないブラウザからの書き込みは、Origin がこれと一致したときだけ通す。
+	AllowedOrigins: []string{"https://app-one.example.com"},
 	Identify: func(r *http.Request) (relay.Identity, error) {
 		s, ok := sessions.From(r) // アプリのログインの状態
 		if !ok {
@@ -98,6 +109,8 @@ mux.Handle("/kaizen/", h)
 ## PHP で置く（見本）
 
 `/kaizen/` の下の要求をこのファイルへ回す（前段の書き換え規則で）。値はすべて合成。
+添付（multipart）をそのまま台帳へ送るため、このファイルでは `enable_post_data_reading = Off` にする
+（`.user.ini` などで。On のままだと PHP が multipart を先に読んでしまい、`php://input` が空になる）。
 
 ```php
 <?php
@@ -105,6 +118,7 @@ mux.Handle("/kaizen/", h)
 session_start();
 const LEDGER = 'https://ledger.example.com';
 const BASE = '/kaizen';
+const APP_ORIGIN = 'https://app-one.example.com';         // アプリ自身の起点
 const MAX_BODY = 11 * 1024 * 1024;
 $n = '[A-Za-z0-9_.-]+';
 $routes = [
@@ -123,6 +137,14 @@ $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 $rest = substr($path, strlen(BASE));
 if (strpos($path, BASE . '/') !== 0 || strpos($path, '%') !== false
     || !isset($routes[$method]) || !preg_match($routes[$method], $rest)) fail(404, 'not_found');
+if ($method !== 'GET' && $method !== 'HEAD') {            // よそのサイトからの書き込みを通さない
+  $site = $_SERVER['HTTP_SEC_FETCH_SITE'] ?? '';
+  if ($site !== '' ? $site !== 'same-origin' : ($_SERVER['HTTP_ORIGIN'] ?? '') !== APP_ORIGIN) fail(403, 'cross_site_request');
+  if (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') !== 'issuepost') fail(403, 'cross_site_request');
+  $type = strtolower(trim(explode(';', $_SERVER['CONTENT_TYPE'] ?? '')[0]));
+  $attach = $method === 'POST' && preg_match("#^/v1/cases/$n/attachments$#", $rest) === 1;
+  if ($type !== 'application/json' && !($type === 'multipart/form-data' && $attach)) fail(415, 'unsupported_media_type');
+}
 $public = preg_match('#^/v1/component\.(js|css)$#', $rest) === 1;
 $user = $_SESSION['user'] ?? null;                        // アプリのログインの状態
 if (!$public && !$user) fail(401, 'not_signed_in');
@@ -159,5 +181,5 @@ header('X-Content-Type-Options: nosniff');
 echo $out;
 ```
 
-ブラウザの `Cookie`・`Authorization`・`X-Issuepost-*` は `$headers` に入れていないので、台帳へは届かない。
-本文はそのまま送る（人の欄は台帳が置き換える）。
+ブラウザの `Cookie`・`Authorization`・`X-Issuepost-*`・`X-Requested-With` は `$headers` に入れていないので、
+台帳へは届かない。本文はそのまま送る（人の欄は台帳が置き換える）。
