@@ -1,0 +1,385 @@
+// Package relay は、アプリが自分の名前の下に置く「中継の口」（設計文書 §4）。
+//
+// 台帳の部品（§5）はブラウザの中で動くが、台帳の合言葉はブラウザへ渡せない。
+// だからアプリは同じドメインの下（例 /kaizen）にこの口を置く。部品はここへ、台帳と同じ
+// パス（/kaizen/v1/...）で送る。この口は先頭の /kaizen を外して台帳へ送り、次を付ける。
+//
+//   - Authorization: Bearer <合言葉>（アプリのサーバーの設定から。ブラウザには一度も出さない）
+//   - X-Issuepost-Person / X-Issuepost-Tenant / X-Issuepost-Roles（アプリのログインの状態から）
+//
+// **ブラウザから来た X-Issuepost-*・Authorization・Cookie は台帳へ送らない。**送るヘッダーは
+// 決まった数個だけ（並べた以外は送らない方式）。本文は読み替えない。本文に書かれた人の欄
+// （reporter_ref・actor_ref・author_ref など）は、身元のヘッダーがあるときに台帳が捨てて
+// ヘッダーの人に置き換える。
+//
+// この口がしてよいのは、決まった口だけを通すことと、大きさの上限で止めることだけ。
+// 中身を読み替えたり、溜めて後で送ったりはしない（§3「送れなかったとき」）。
+//
+//	h, err := relay.New(relay.Config{
+//		LedgerURL: "https://ledger.example.com",
+//		Token:     os.Getenv("ISSUEPOST_TOKEN"),
+//		Base:      "/kaizen",
+//		Identify:  func(r *http.Request) (relay.Identity, error) { ... },
+//	})
+//	mux.Handle("/kaizen/", h)
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+	"unicode"
+)
+
+// 身元のヘッダー。台帳（internal/api）と同じ名前。
+const (
+	HeaderPerson = "X-Issuepost-Person"
+	HeaderTenant = "X-Issuepost-Tenant"
+	HeaderRoles  = "X-Issuepost-Roles"
+)
+
+// 役割。誰がどれを持つかはアプリが決める（名簿は台帳へ写さない）。
+const (
+	RoleApprove = "approve" // 承認できる
+	RoleAssign  = "assign"  // 担当を変えられる
+	RoleOperate = "operate" // 状態・返事を書ける
+)
+
+const (
+	// DefaultMaxBodyBytes は本文の上限の既定。画像 1 枚（10MB）と multipart の余白。
+	DefaultMaxBodyBytes = 11 << 20
+	// DefaultTimeout は台帳へ送る 1 回の待ち時間の既定。
+	DefaultTimeout = 30 * time.Second
+)
+
+// Identity は見ている人。アプリのログインの状態から作る。
+type Identity struct {
+	// Person はその人の識別子。空なら「ログインしていない」として 401 を返す。
+	Person string
+	// Tenant はその人の顧客の識別子。顧客で分かれていないアプリは空。
+	Tenant string
+	// Roles は approve・assign・operate の部分集合。
+	Roles []string
+}
+
+// Config は中継の口の設定。
+type Config struct {
+	// LedgerURL は台帳の入口（例 https://ledger.example.com）。後ろに /v1/... を付けて送る。
+	LedgerURL string
+	// Token はこのアプリの台帳の合言葉。**ブラウザへは一度も出さない。**
+	Token string
+	// Base は部品が送ってくるパスの先頭（例 /kaizen）。空なら先頭を外さない。
+	Base string
+	// Identify はアプリのログインの状態から見ている人を返す。エラーなら 401。
+	// **ブラウザが送ってきた値（ヘッダー・本文・問い合わせ文字列）から作らない。**
+	Identify func(*http.Request) (Identity, error)
+	// MaxBodyBytes は本文の上限。0 なら DefaultMaxBodyBytes。
+	MaxBodyBytes int64
+	// Timeout は台帳へ送る 1 回の待ち時間。0 なら DefaultTimeout。
+	Timeout time.Duration
+	// Transport は台帳へ送る経路。nil なら既定。
+	Transport http.RoundTripper
+}
+
+// route は通してよい口 1 つ。public はログインしていなくても通す（部品のファイルだけ）。
+type route struct {
+	method   string
+	segments []string // "{n}" は案件番号 1 つに当たる
+	public   bool
+}
+
+// routes は部品が使う口の一覧（取り決め 2 と、既存の口のうち部品が使うもの）。
+// **ここに無い口は通さない。**関連（links）・添付の削除・人の名指し（/v1/people/{ref}）・
+// 生きているか（health）は、部品が使わないので通さない。
+var routes = []route{
+	{http.MethodGet, seg("v1/component.js"), true},
+	{http.MethodHead, seg("v1/component.js"), true},
+	{http.MethodGet, seg("v1/component.css"), true},
+	{http.MethodHead, seg("v1/component.css"), true},
+	{http.MethodGet, seg("v1/vocab"), false},
+	{http.MethodGet, seg("v1/cases"), false},
+	{http.MethodPost, seg("v1/cases"), false},
+	{http.MethodGet, seg("v1/cases/{n}"), false},
+	{http.MethodPatch, seg("v1/cases/{n}"), false},
+	{http.MethodPost, seg("v1/cases/{n}/people"), false},
+	{http.MethodPost, seg("v1/cases/{n}/replies"), false},
+	{http.MethodPost, seg("v1/cases/{n}/attachments"), false},
+	{http.MethodPost, seg("v1/cases/{n}/reads"), false},
+	{http.MethodGet, seg("v1/people/me"), false},
+	{http.MethodGet, seg("v1/people/me/unread"), false},
+	{http.MethodGet, seg("v1/people/me/notify"), false},
+	{http.MethodPut, seg("v1/people/me/notify"), false},
+	{http.MethodPost, seg("v1/people/me/notify/test"), false},
+}
+
+func seg(p string) []string { return strings.Split(p, "/") }
+
+// forwardRequestHeaders はブラウザから台帳へ渡すヘッダー。**これ以外は渡さない。**
+var forwardRequestHeaders = []string{"Content-Type", "Accept", "If-None-Match"}
+
+// forwardResponseHeaders は台帳からブラウザへ返すヘッダー。Set-Cookie などは返さない。
+var forwardResponseHeaders = []string{"Content-Type", "ETag", "Cache-Control", "Last-Modified"}
+
+// エラーの語。台帳の応答と同じ形（{"ok":false,"error":"..."}）で返す。
+const (
+	errNotFound          = "not_found"
+	errBadRequest        = "invalid_request"
+	errNotSignedIn       = "not_signed_in"
+	errTooLarge          = "request_too_large"
+	errLedgerUnreachable = "ledger_unreachable"
+	errLedgerTimeout     = "ledger_timeout"
+	errIdentityInvalid   = "identity_invalid"
+)
+
+type handler struct {
+	ledger   *url.URL
+	token    string
+	base     string
+	identify func(*http.Request) (Identity, error)
+	maxBody  int64
+	timeout  time.Duration
+	client   *http.Client
+}
+
+// New は中継の口を作る。設定が足りなければエラーを返す（穴の空いた口を作らない）。
+func New(cfg Config) (http.Handler, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(cfg.LedgerURL), "/"))
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, fmt.Errorf("relay: LedgerURL が URL として読めない")
+	}
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback(u.Hostname())) {
+		// 合言葉を平文で流さない。同じホストの中だけは許す。
+		return nil, fmt.Errorf("relay: LedgerURL は https にする")
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, fmt.Errorf("relay: Token が空")
+	}
+	if cfg.Identify == nil {
+		return nil, fmt.Errorf("relay: Identify が無い")
+	}
+	if cfg.Base != "" && (!strings.HasPrefix(cfg.Base, "/") || strings.HasSuffix(cfg.Base, "/")) {
+		return nil, fmt.Errorf("relay: Base は / で始まり / で終わらない形にする（例 /kaizen）")
+	}
+	if cfg.MaxBodyBytes < 0 || cfg.Timeout < 0 {
+		return nil, fmt.Errorf("relay: MaxBodyBytes と Timeout は 0 以上にする")
+	}
+	maxBody := cfg.MaxBodyBytes
+	if maxBody == 0 {
+		maxBody = DefaultMaxBodyBytes
+	}
+	timeout := cfg.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	transport := cfg.Transport
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	return &handler{
+		ledger:   u,
+		token:    cfg.Token,
+		base:     cfg.Base,
+		identify: cfg.Identify,
+		maxBody:  maxBody,
+		timeout:  timeout,
+		client: &http.Client{
+			Transport: transport,
+			// 転送を追わない。追った先は台帳とは限らず、合言葉を付けたまま送ることになる。
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
+	}, nil
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 符号にした区切り（%2F など）を含む道は通さない。外した先で別の道に読まれうる。
+	if r.URL.RawPath != "" {
+		writeError(w, http.StatusNotFound, errNotFound)
+		return
+	}
+	rest, ok := strings.CutPrefix(r.URL.Path, h.base+"/")
+	if !ok {
+		writeError(w, http.StatusNotFound, errNotFound)
+		return
+	}
+	rt := match(r.Method, rest)
+	if rt == nil {
+		writeError(w, http.StatusNotFound, errNotFound)
+		return
+	}
+
+	var id Identity
+	if !rt.public {
+		got, err := h.identify(r)
+		if err != nil || strings.TrimSpace(got.Person) == "" {
+			writeError(w, http.StatusUnauthorized, errNotSignedIn)
+			return
+		}
+		if !headerSafe(got.Person) || !headerSafe(got.Tenant) {
+			writeError(w, http.StatusInternalServerError, errIdentityInvalid)
+			return
+		}
+		for _, role := range got.Roles {
+			if !headerSafe(role) || strings.Contains(role, ",") {
+				writeError(w, http.StatusInternalServerError, errIdentityInvalid)
+				return
+			}
+		}
+		id = got
+	}
+
+	body, ok := h.readBody(w, r)
+	if !ok {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), h.timeout)
+	defer cancel()
+	target := *h.ledger
+	target.Path = h.ledger.Path + "/" + rest
+	target.RawQuery = r.URL.RawQuery
+	out, err := http.NewRequestWithContext(ctx, r.Method, target.String(), bodyReader(body))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, errLedgerUnreachable)
+		return
+	}
+	for _, name := range forwardRequestHeaders {
+		if v := r.Header.Get(name); v != "" {
+			out.Header.Set(name, v)
+		}
+	}
+	out.Header.Set("Authorization", "Bearer "+h.token)
+	if !rt.public {
+		out.Header.Set(HeaderPerson, strings.TrimSpace(id.Person))
+		if t := strings.TrimSpace(id.Tenant); t != "" {
+			out.Header.Set(HeaderTenant, t)
+		}
+		out.Header.Set(HeaderRoles, strings.Join(id.Roles, ","))
+	}
+
+	res, err := h.client.Do(out)
+	if err != nil {
+		var ne net.Error
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &ne) && ne.Timeout()) {
+			writeError(w, http.StatusGatewayTimeout, errLedgerTimeout)
+			return
+		}
+		writeError(w, http.StatusBadGateway, errLedgerUnreachable)
+		return
+	}
+	defer func() { _ = res.Body.Close() }()
+
+	// 304（部品のファイルが変わっていない）以外の転送は、台帳の応答として扱わない。
+	if res.StatusCode >= 300 && res.StatusCode < 400 && res.StatusCode != http.StatusNotModified {
+		writeError(w, http.StatusBadGateway, errLedgerUnreachable)
+		return
+	}
+	for _, name := range forwardResponseHeaders {
+		if v := res.Header.Get(name); v != "" {
+			w.Header().Set(name, v)
+		}
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(res.StatusCode)
+	_, _ = io.Copy(w, res.Body)
+}
+
+// readBody は本文を上限まで読む。超えたら 413 を返し、台帳へは送らない。
+func (h *handler) readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	if r.Body == nil || r.Method == http.MethodGet || r.Method == http.MethodHead {
+		return nil, true
+	}
+	if r.ContentLength > h.maxBody {
+		writeError(w, http.StatusRequestEntityTooLarge, errTooLarge)
+		return nil, false
+	}
+	b, err := io.ReadAll(io.LimitReader(r.Body, h.maxBody+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, errBadRequest)
+		return nil, false
+	}
+	if int64(len(b)) > h.maxBody {
+		writeError(w, http.StatusRequestEntityTooLarge, errTooLarge)
+		return nil, false
+	}
+	return b, true
+}
+
+func bodyReader(b []byte) io.Reader {
+	if b == nil {
+		return nil
+	}
+	return bytes.NewReader(b)
+}
+
+// match はメソッドと道に合う口を返す。無ければ nil。
+func match(method, path string) *route {
+	parts := strings.Split(path, "/")
+	for i := range routes {
+		rt := &routes[i]
+		if rt.method != method || len(rt.segments) != len(parts) {
+			continue
+		}
+		ok := true
+		for j, s := range rt.segments {
+			if s == "{n}" {
+				if !isCaseNumber(parts[j]) {
+					ok = false
+					break
+				}
+				continue
+			}
+			if s != parts[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return rt
+		}
+	}
+	return nil
+}
+
+// isCaseNumber は案件番号の形（<source>-<seq>）に使える文字だけかを見る。
+func isCaseNumber(v string) bool {
+	if v == "" || len(v) > 110 || v == "." || v == ".." {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func headerSafe(v string) bool {
+	for _, r := range v {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isLoopback(h string) bool { return h == "localhost" || h == "127.0.0.1" || h == "::1" }
+
+func writeError(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": code})
+}

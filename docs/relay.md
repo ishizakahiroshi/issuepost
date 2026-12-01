@@ -1,0 +1,163 @@
+# 中継の口の置き方
+
+台帳の部品（設計文書 §5）はブラウザの中で動くが、**台帳の合言葉はブラウザへ渡せない。**
+だから各アプリは、自分の名前（同じドメイン）の下に小さな「中継の口」を 1 つ置く（§4）。
+部品はそこへ話し、中継の口がサーバーの側で合言葉と「見ている人」を付けて台帳へ送る。
+
+```
+ブラウザ（部品） ──> https://app-one.example.com/kaizen/v1/...   ← アプリの中継の口
+                       │ 先頭の /kaizen を外す
+                       │ 合言葉と身元のヘッダーを付ける
+                       ▼
+                    https://ledger.example.com/v1/...              ← 台帳
+```
+
+## 中継の口がすること
+
+1. **先頭の `<base>`（例 `/kaizen`）を外して**、同じパスで台帳へ送る
+2. **決まった口だけを通す**（下の一覧）。それ以外は台帳へ送らずに 404
+3. 次のヘッダーを付ける。値はすべて**アプリのサーバーの側**から取る
+
+| ヘッダー | 中身 |
+|---|---|
+| `Authorization: Bearer <合言葉>` | アプリの合言葉。**ブラウザには一度も出さない** |
+| `X-Issuepost-Person` | 見ている人の識別子（アプリのログインの状態から） |
+| `X-Issuepost-Tenant` | その人の顧客の識別子（顧客で分かれていないアプリは付けない） |
+| `X-Issuepost-Roles` | カンマ区切り。`approve`（承認できる）・`assign`（担当を変えられる）・`operate`（状態・返事を書ける）の部分集合。無ければ空 |
+
+4. **ブラウザから来た `X-Issuepost-*`・`Authorization`・`Cookie` は台帳へ送らない。**
+   送るヘッダーは `Content-Type`・`Accept`・`If-None-Match` だけにする（並べたもの以外は送らない）
+5. **転送（リダイレクト）を追わない。**時間の上限と、本文の大きさの上限を持つ
+6. ログインしていない人の要求は 401 で返す（部品のファイル 2 つだけは、ログインが無くても通してよい）
+
+### 本文は読み替えない
+
+中継の口は**本文に手を付けない。**本文に人を表す欄（`reporter_ref`・`tenant_ref`・`actor_ref`・
+`author_ref` など）が書いてあっても、そのまま送ってよい。**`X-Issuepost-Person` が付いた要求では、
+台帳がそれらの欄を捨てて、ヘッダーの人に置き換える。**ブラウザから来た人の識別子は信じないので、
+中継の口の側で本文を直す必要は無い（直す処理を各アプリに書かせると、1 本だけ書き忘れる）。
+
+ヘッダーがあるときは、台帳が役割でも止める。状態・約束した期日・返事・関連は `operate`、
+承認・保留の期限は `approve`、担当は `assign`。持っていなければ 403。
+**ヘッダーの無い呼び出し（サーバー同士の既存の使い方）は、今までどおり動く。**
+
+### 通す口
+
+| メソッド | パス（`<base>` を外したあと） |
+|---|---|
+| GET・HEAD | `/v1/component.js`・`/v1/component.css`（ログイン不要） |
+| GET | `/v1/vocab` |
+| GET・POST | `/v1/cases` |
+| GET・PATCH | `/v1/cases/{番号}` |
+| POST | `/v1/cases/{番号}/people`・`/replies`・`/attachments`・`/reads` |
+| GET | `/v1/people/me`・`/v1/people/me/unread` |
+| GET・PUT | `/v1/people/me/notify` |
+| POST | `/v1/people/me/notify/test` |
+
+関連（`links`）・添付の削除・人の名指し（`/v1/people/{ref}`）は部品が使わないので通さない。
+
+## Go で置く
+
+`github.com/ishizakahiroshi/issuepost/relay` を使う。`Identify` にアプリのログインの状態から
+人を返す関数を渡す。**ブラウザが送ってきた値（ヘッダー・本文・問い合わせ文字列）から作らない。**
+
+```go
+h, err := relay.New(relay.Config{
+	LedgerURL: "https://ledger.example.com",
+	Token:     os.Getenv("ISSUEPOST_TOKEN"), // アプリのサーバーの設定から
+	Base:      "/kaizen",
+	Identify: func(r *http.Request) (relay.Identity, error) {
+		s, ok := sessions.From(r) // アプリのログインの状態
+		if !ok {
+			return relay.Identity{}, errors.New("not signed in")
+		}
+		roles := []string{}
+		if s.CanApprove {
+			roles = append(roles, relay.RoleApprove)
+		}
+		if s.IsStaff {
+			roles = append(roles, relay.RoleOperate, relay.RoleAssign)
+		}
+		return relay.Identity{Person: s.UserID, Tenant: s.CustomerID, Roles: roles}, nil
+	},
+	// MaxBodyBytes: 0 なら 11 MiB（画像 1 枚 10MB と余白）。Timeout: 0 なら 30 秒。
+})
+if err != nil {
+	log.Fatal(err) // 設定が足りなければ、穴の空いた口を作らずに止まる
+}
+mux.Handle("/kaizen/", h)
+```
+
+画面には次の 2 行を入れる。
+
+```html
+<link rel="stylesheet" href="/kaizen/v1/component.css">
+<script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
+```
+
+## PHP で置く（見本）
+
+`/kaizen/` の下の要求をこのファイルへ回す（前段の書き換え規則で）。値はすべて合成。
+
+```php
+<?php
+// 中継の口の見本。合言葉は環境から取り、ブラウザへは出さない。
+session_start();
+const LEDGER = 'https://ledger.example.com';
+const BASE = '/kaizen';
+const MAX_BODY = 11 * 1024 * 1024;
+$n = '[A-Za-z0-9_.-]+';
+$routes = [
+  'GET'   => "#^/v1/(component\\.(js|css)|vocab|cases|cases/$n|people/me(/unread|/notify)?)$#",
+  'HEAD'  => '#^/v1/component\.(js|css)$#',
+  'POST'  => "#^/v1/(cases|cases/$n/(people|replies|attachments|reads)|people/me/notify/test)$#",
+  'PATCH' => "#^/v1/cases/$n$#",
+  'PUT'   => '#^/v1/people/me/notify$#',
+];
+function fail(int $status, string $code) {
+  http_response_code($status); header('Content-Type: application/json');
+  exit(json_encode(['ok' => false, 'error' => $code]));
+}
+$method = $_SERVER['REQUEST_METHOD'];
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+$rest = substr($path, strlen(BASE));
+if (strpos($path, BASE . '/') !== 0 || strpos($path, '%') !== false
+    || !isset($routes[$method]) || !preg_match($routes[$method], $rest)) fail(404, 'not_found');
+$public = preg_match('#^/v1/component\.(js|css)$#', $rest) === 1;
+$user = $_SESSION['user'] ?? null;                        // アプリのログインの状態
+if (!$public && !$user) fail(401, 'not_signed_in');
+$body = file_get_contents('php://input', false, null, 0, MAX_BODY + 1);
+if (strlen($body) > MAX_BODY) fail(413, 'request_too_large');
+$headers = ['Authorization: Bearer ' . getenv('ISSUEPOST_TOKEN')];
+foreach (['CONTENT_TYPE' => 'Content-Type', 'HTTP_ACCEPT' => 'Accept', 'HTTP_IF_NONE_MATCH' => 'If-None-Match'] as $k => $h) {
+  if (!empty($_SERVER[$k])) $headers[] = "$h: " . $_SERVER[$k];   // 並べたものだけ渡す
+}
+if (!$public) {                                           // 識別子に改行が入らないことはアプリが保証する
+  $headers[] = 'X-Issuepost-Person: ' . $user['id'];
+  if (!empty($user['tenant'])) $headers[] = 'X-Issuepost-Tenant: ' . $user['tenant'];
+  $headers[] = 'X-Issuepost-Roles: ' . implode(',', $user['roles']);  // approve / assign / operate
+}
+$query = $_SERVER['QUERY_STRING'] ?? '';
+$ch = curl_init(LEDGER . $rest . ($query === '' ? '' : "?$query"));
+$etag = null;
+curl_setopt_array($ch, [CURLOPT_CUSTOMREQUEST => $method, CURLOPT_HTTPHEADER => $headers,
+  CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 30,
+  CURLOPT_NOBODY => $method === 'HEAD',
+  CURLOPT_HEADERFUNCTION => function ($c, $line) use (&$etag) {
+    if (stripos($line, 'ETag:') === 0) $etag = trim(substr($line, 5));
+    return strlen($line);
+  }]);
+if ($body !== '') curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+$out = curl_exec($ch);
+$status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+if ($out === false) fail(502, 'ledger_unreachable');
+if ($status >= 300 && $status < 400 && $status !== 304) fail(502, 'ledger_unreachable');  // 転送は追わない
+http_response_code($status);
+if ($type = curl_getinfo($ch, CURLINFO_CONTENT_TYPE)) header("Content-Type: $type");
+if ($etag) header("ETag: $etag");
+header('X-Content-Type-Options: nosniff');
+echo $out;
+```
+
+ブラウザの `Cookie`・`Authorization`・`X-Issuepost-*` は `$headers` に入れていないので、台帳へは届かない。
+本文はそのまま送る（人の欄は台帳が置き換える）。

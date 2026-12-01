@@ -1,0 +1,334 @@
+package relay
+
+import (
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// テストの fixture はすべて合成データ（example.com・tenant_a・u-1001）。
+const testToken = "synthetic-app-token-for-tests-only------"
+
+// upstream は台帳の代わり。届いた要求を覚えて、決めた応答を返す。
+type upstream struct {
+	srv  *httptest.Server
+	hits atomic.Int32
+	mu   sync.Mutex
+	last *http.Request
+	body string
+	h    func(w http.ResponseWriter, r *http.Request)
+}
+
+func newUpstream(t *testing.T) *upstream {
+	t.Helper()
+	u := &upstream{}
+	u.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u.hits.Add(1)
+		b, _ := io.ReadAll(r.Body)
+		u.mu.Lock()
+		u.last = r.Clone(r.Context())
+		u.body = string(b)
+		h := u.h
+		u.mu.Unlock()
+		if h != nil {
+			h(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Set-Cookie", "ledger=secret")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	t.Cleanup(u.srv.Close)
+	return u
+}
+
+func signedIn(r *http.Request) (Identity, error) {
+	return Identity{Person: "u-1001", Tenant: "tenant_a", Roles: []string{RoleOperate, RoleApprove}}, nil
+}
+
+func newRelay(t *testing.T, u *upstream, mutate func(*Config)) http.Handler {
+	t.Helper()
+	cfg := Config{LedgerURL: u.srv.URL, Token: testToken, Base: "/kaizen", Identify: signedIn}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatalf("中継の口を作れない: %v", err)
+	}
+	return h
+}
+
+func do(h http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	for i := 0; i+1 < len(headers); i += 2 {
+		r.Header.Add(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// 先頭の Base を外し、合言葉と身元を付けて送る。ブラウザの X-Issuepost-*・Authorization・Cookie は送らない。
+// **本文は読み替えない**（人の欄は台帳が捨てて、ヘッダーの人に置き換える）。
+func TestForwardsWithIdentity(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, nil)
+	body := `{"status":"done","actor_ref":"u-9999"}`
+	w := do(h, http.MethodPatch, "/kaizen/v1/cases/app_one-12?x=1", body,
+		"Content-Type", "application/json",
+		"Authorization", "Bearer browser-supplied",
+		"Cookie", "session=abc",
+		HeaderPerson, "u-9999",
+		HeaderTenant, "tenant_z",
+		HeaderRoles, "approve,assign,operate",
+		"X-Issuepost-Extra", "x",
+	)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	r := u.last
+	if r.URL.Path != "/v1/cases/app_one-12" || r.URL.RawQuery != "x=1" {
+		t.Errorf("送った道が違う: %s?%s", r.URL.Path, r.URL.RawQuery)
+	}
+	if got := r.Header.Get("Authorization"); got != "Bearer "+testToken {
+		t.Errorf("合言葉が付いていない（ブラウザのものが残っている？）: %q", got)
+	}
+	if r.Header.Get(HeaderPerson) != "u-1001" || r.Header.Get(HeaderTenant) != "tenant_a" ||
+		r.Header.Get(HeaderRoles) != "operate,approve" {
+		t.Errorf("身元がログインの状態から付いていない: %v", r.Header)
+	}
+	if len(r.Header.Values(HeaderPerson)) != 1 || r.Header.Get("X-Issuepost-Extra") != "" {
+		t.Errorf("ブラウザの X-Issuepost-* が残っている: %v", r.Header)
+	}
+	if r.Header.Get("Cookie") != "" {
+		t.Error("Cookie を台帳へ送っている")
+	}
+	if r.Header.Get("Content-Type") != "application/json" {
+		t.Error("本文の種類を送っていない")
+	}
+	if u.body != body {
+		t.Errorf("本文を読み替えている: %q", u.body)
+	}
+	if w.Header().Get("Set-Cookie") != "" {
+		t.Error("台帳の Set-Cookie をブラウザへ返している")
+	}
+	if w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Errorf("応答の種類を返していない: %q", w.Header().Get("Content-Type"))
+	}
+}
+
+// 顧客で分かれていないアプリは、顧客のヘッダーを付けない。役割が無ければ空。
+func TestEmptyTenantAndRoles(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) {
+		c.Identify = func(*http.Request) (Identity, error) { return Identity{Person: "u-1001"}, nil }
+	})
+	if w := do(h, http.MethodGet, "/kaizen/v1/people/me", ""); w.Code != http.StatusOK {
+		t.Fatalf("status が違う: %d", w.Code)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if _, has := u.last.Header[HeaderTenant]; has {
+		t.Error("顧客の無いアプリで顧客のヘッダーを付けている")
+	}
+	if v, has := u.last.Header[HeaderRoles]; !has || v[0] != "" {
+		t.Errorf("役割が無いときに空で付いていない: %v", v)
+	}
+}
+
+// 決まった口だけを通す。それ以外は台帳へ届かずに「無い」。
+func TestOnlyListedRoutes(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, nil)
+	allowed := []struct{ method, path string }{
+		{http.MethodGet, "/kaizen/v1/component.js"},
+		{http.MethodGet, "/kaizen/v1/component.css"},
+		{http.MethodGet, "/kaizen/v1/vocab?lang=ja"},
+		{http.MethodGet, "/kaizen/v1/cases?screen_id=monthly-sheet&open=1"},
+		{http.MethodPost, "/kaizen/v1/cases"},
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12"},
+		{http.MethodPatch, "/kaizen/v1/cases/app_one-12"},
+		{http.MethodPost, "/kaizen/v1/cases/app_one-12/people"},
+		{http.MethodPost, "/kaizen/v1/cases/app_one-12/replies"},
+		{http.MethodPost, "/kaizen/v1/cases/app_one-12/attachments"},
+		{http.MethodPost, "/kaizen/v1/cases/app_one-12/reads"},
+		{http.MethodGet, "/kaizen/v1/people/me"},
+		{http.MethodGet, "/kaizen/v1/people/me/unread"},
+		{http.MethodGet, "/kaizen/v1/people/me/notify"},
+		{http.MethodPut, "/kaizen/v1/people/me/notify"},
+		{http.MethodPost, "/kaizen/v1/people/me/notify/test"},
+	}
+	for _, c := range allowed {
+		if w := do(h, c.method, c.path, ""); w.Code != http.StatusOK {
+			t.Errorf("%s %s: 通るはずが %d", c.method, c.path, w.Code)
+		}
+	}
+	before := u.hits.Load()
+	denied := []struct{ method, path string }{
+		{http.MethodPost, "/kaizen/v1/cases/app_one-12/links"},
+		{http.MethodDelete, "/kaizen/v1/cases/app_one-12/attachments/11"},
+		{http.MethodDelete, "/kaizen/v1/people/me/notify"},
+		{http.MethodGet, "/kaizen/v1/people/u-1002/unread"},
+		{http.MethodGet, "/kaizen/v1/health"},
+		{http.MethodDelete, "/kaizen/v1/cases/app_one-12"},
+		{http.MethodGet, "/v1/cases"},                         // Base の外
+		{http.MethodGet, "/kaizenx/v1/cases"},                 // Base の前方一致ではない
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/../x"},  // 番号の形でない
+		{http.MethodGet, "/kaizen/v1/cases/app%2Fone-12"},     // 符号にした区切り
+		{http.MethodGet, "/kaizen/v1/cases/app_one-12/extra"}, // 一覧に無い
+	}
+	for _, c := range denied {
+		w := do(h, c.method, c.path, "")
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s %s: 通してはいけない口が %d", c.method, c.path, w.Code)
+		}
+	}
+	if u.hits.Load() != before {
+		t.Errorf("通してはいけない口が台帳へ届いた: %d 回", u.hits.Load()-before)
+	}
+}
+
+// ログインしていなければ 401。部品のファイルだけはログインが無くても通す（合言葉は付ける）。
+func TestNotSignedIn(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) {
+		c.Identify = func(*http.Request) (Identity, error) { return Identity{}, errors.New("no session") }
+	})
+	w := do(h, http.MethodGet, "/kaizen/v1/cases", "")
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "not_signed_in") {
+		t.Errorf("ログインしていないのに通した: %d %s", w.Code, w.Body.String())
+	}
+	if u.hits.Load() != 0 {
+		t.Error("ログインしていないのに台帳へ送った")
+	}
+
+	if w := do(h, http.MethodGet, "/kaizen/v1/component.js", ""); w.Code != http.StatusOK {
+		t.Fatalf("部品のファイルが取れない: %d", w.Code)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.last.Header.Get("Authorization") != "Bearer "+testToken || u.last.Header.Get(HeaderPerson) != "" {
+		t.Errorf("部品のファイルの要求のヘッダーが違う: %v", u.last.Header)
+	}
+}
+
+// 304（部品が変わっていない）は通し、それ以外の転送は追わずに失敗にする。
+func TestRedirectNotFollowed(t *testing.T) {
+	u := newUpstream(t)
+	u.h = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/component.js" {
+			w.Header().Set("ETag", `"abc"`)
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		http.Redirect(w, r, "https://elsewhere.example.com/", http.StatusFound)
+	}
+	h := newRelay(t, u, nil)
+
+	w := do(h, http.MethodGet, "/kaizen/v1/cases", "")
+	if w.Code != http.StatusBadGateway {
+		t.Errorf("転送を台帳の応答として返している: %d", w.Code)
+	}
+	if w.Header().Get("Location") != "" {
+		t.Error("転送先をブラウザへ返している")
+	}
+	if u.hits.Load() != 1 {
+		t.Errorf("転送を追っている: %d 回", u.hits.Load())
+	}
+
+	w = do(h, http.MethodGet, "/kaizen/v1/component.js", "", "If-None-Match", `"abc"`)
+	if w.Code != http.StatusNotModified || w.Header().Get("ETag") != `"abc"` {
+		t.Errorf("304 を通していない: %d", w.Code)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.last.Header.Get("If-None-Match") != `"abc"` {
+		t.Error("If-None-Match を送っていない")
+	}
+}
+
+// 本文が上限を超えたら台帳へ送らずに 413。
+func TestBodyLimit(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) { c.MaxBodyBytes = 16 })
+	w := do(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 17))
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("上限を超えた本文を通した: %d", w.Code)
+	}
+	if u.hits.Load() != 0 {
+		t.Error("上限を超えた本文を台帳へ送った")
+	}
+	if w := do(h, http.MethodPost, "/kaizen/v1/cases", strings.Repeat("x", 16)); w.Code != http.StatusOK {
+		t.Errorf("上限ちょうどが通らない: %d", w.Code)
+	}
+}
+
+// 台帳が時間の上限までに答えなければ 504、届かなければ 502。
+func TestLedgerFailures(t *testing.T) {
+	u := newUpstream(t)
+	release := make(chan struct{})
+	u.h = func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}
+	h := newRelay(t, u, func(c *Config) { c.Timeout = 200 * time.Millisecond })
+	w := do(h, http.MethodGet, "/kaizen/v1/cases", "")
+	close(release)
+	if w.Code != http.StatusGatewayTimeout {
+		t.Errorf("時間切れが 504 になっていない: %d", w.Code)
+	}
+
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	h2, err := New(Config{LedgerURL: deadURL, Token: testToken, Base: "/kaizen", Identify: signedIn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := do(h2, http.MethodGet, "/kaizen/v1/cases", ""); w.Code != http.StatusBadGateway {
+		t.Errorf("届かないのに 502 になっていない: %d", w.Code)
+	}
+}
+
+// 身元の値に改行などがあれば送らない（ヘッダーを足されないように）。
+func TestIdentityWithControlChars(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, func(c *Config) {
+		c.Identify = func(*http.Request) (Identity, error) {
+			return Identity{Person: "u-1001\r\nX-Issuepost-Roles: approve"}, nil
+		}
+	})
+	if w := do(h, http.MethodGet, "/kaizen/v1/cases", ""); w.Code != http.StatusInternalServerError {
+		t.Errorf("改行を含む身元を送った: %d", w.Code)
+	}
+	if u.hits.Load() != 0 {
+		t.Error("改行を含む身元で台帳へ送った")
+	}
+}
+
+// 設定が足りなければ口を作らない。
+func TestNewRejectsBadConfig(t *testing.T) {
+	for _, c := range []Config{
+		{LedgerURL: "http://ledger.example.com", Token: testToken, Identify: signedIn}, // 平文
+		{LedgerURL: "https://ledger.example.com", Identify: signedIn},                  // 合言葉が無い
+		{LedgerURL: "https://ledger.example.com", Token: testToken},                    // 身元の取り方が無い
+		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn, Base: "kaizen"},
+		{LedgerURL: "https://ledger.example.com", Token: testToken, Identify: signedIn, Base: "/kaizen/"},
+		{LedgerURL: "not a url", Token: testToken, Identify: signedIn},
+	} {
+		if _, err := New(c); err == nil {
+			t.Errorf("作ってはいけない口ができた: %+v", c)
+		}
+	}
+}
