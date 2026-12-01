@@ -1,1 +1,1977 @@
-/* placeholder: replaced by the component branch */
+/*
+ * issuepost の部品 — 報告の窓・一覧と詳細・知らせの受け取りの設定・未読の数（設計文書 §5）。
+ *
+ * 載せ方（アプリの画面に 2 行）:
+ *   <link rel="stylesheet" href="/kaizen/v1/component.css">
+ *   <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
+ *
+ * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
+ * **合言葉も、人を表す欄（reporter_ref・tenant_ref・actor_ref・author_ref）も、X-Issuepost-* の見出しも、
+ * ブラウザからは送らない。**中継の口がログインの状態から付け、台帳はそちらを使う（設計文書 §4・取り決め 1）。
+ * 本文を組む関数（buildCasePayload・buildPatchBody・buildReplyBody・buildPeopleBody）がその決まりを持つ。
+ *
+ * 素の JavaScript（ES2017）。外部の依存なし・ビルドなし。**利用者の文は textContent でだけ入れる。**
+ * 純粋な関数は node からも読めるように module.exports へ出す（component.test.js）。
+ */
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------------------------
+  // 画面に出す固定の文言。ここ以外に日本語の文を書かない。
+  // ---------------------------------------------------------------------------
+  const I18N = {
+    ja: {
+      close: '閉じる',
+      cancel: 'やめる',
+      send: '送る',
+      sending: '送っています…',
+      loading: '読み込んでいます…',
+      retry: 'もう一度読む',
+      required: '必須',
+      none: '—',
+
+      reportTitle: '気づいたことを送る',
+      kindLabel: '種別',
+      kindLoadFailed: '種別の一覧を読めませんでした。',
+      kindMissing: '種別を選んでください。',
+      titleLabel: 'ひとことで',
+      titleMissing: '「ひとことで」を書いてください。',
+      bodyLabel: 'くわしく',
+      bodyHint: '起きたこと・期待したこと・手順など',
+      featureLabel: '機能',
+      featureNone: '選ばない',
+      imagesLabel: '画像',
+      imagesCount: '{n} / {max} 枚',
+      imagesRule: 'png・jpeg・webp、1 枚 {mb}MB まで、{max} 枚まで。',
+      dropZone: '画像をここへドラッグ、または押して選ぶ',
+      pasteHint: '窓のどこを選んでいても、貼り付け（Ctrl+V）で画像が付きます。',
+      capture: 'この画面を撮る',
+      capturing: '撮っています…',
+      captureUnsupported: 'このブラウザでは、ここから画面を撮れません。スクリーンショットを撮ってから、この窓で貼り付け（Ctrl+V）てください。',
+      captureCancelled: '画面を撮るのをやめました。',
+      captureFailed: '画面を撮れませんでした。スクリーンショットを撮ってから、この窓で貼り付け（Ctrl+V）てください。',
+      thumbAlt: '付けた画像 {i}',
+      removeImage: '付けた画像 {i} を外す',
+      imagesAdded: '画像を {n} 枚付けました。',
+      rejectType: '{n} 件は png・jpeg・webp ではないため付けませんでした。',
+      rejectEmpty: '{n} 件は中身が空のため付けませんでした。',
+      rejectSize: '{n} 件は {mb}MB を超えるため付けませんでした。',
+      rejectCount: '{n} 件は {max} 枚を超えるため付けませんでした。',
+
+      sameTitle: 'この画面で受け付けている、まだ終わっていないこと',
+      sameHint: '同じことなら「同じです」を押してください。新しく書かなくても数に入ります。',
+      sameButton: '同じです',
+      sameDone: '「同じです」を記録しました。',
+      sameAlready: 'すでに記録されています。',
+      sameMine: '自分の報告',
+      sameLoadFailed: '同じ画面の案件を読めませんでした（報告はこのまま送れます）。',
+      sameFailed: '「同じです」を記録できませんでした。',
+
+      draftRestored: '前に書きかけた内容を戻しました。「やめる」を押すと消えます。',
+      sendFailed: '送れませんでした。',
+      sendUnknown: '台帳から番号を受け取れませんでした。受け付けられたかどうか分からないため、受け付けたとは扱いません。一覧で確かめてから、必要ならもう一度送ってください。',
+      textKept: '書いた内容はこの窓に残っています。',
+      sendingImages: '画像を送っています（{i} / {n}）…',
+      received: '受け付けました。番号は {number} です。',
+      receivedImagesFailed: '番号 {number} は受け付けました。画像 {failed} 枚は送れませんでした。',
+      openList: '一覧で見る',
+
+      listTitle: '受け付けた案件',
+      filterLabel: '絞り込み',
+      filterAll: 'すべて',
+      filterMine: '自分の報告',
+      listEmpty: '案件はありません。',
+      listMineEmpty: '読み込んだ中に、自分の報告はありません。',
+      loadMore: 'もっと見る',
+      listLoadFailed: '一覧を読めませんでした。',
+      unreadMark: '未読',
+      back: '一覧へ戻る',
+      detailLoadFailed: '案件を読めませんでした。',
+      colNumber: '番号',
+      colKind: '種別',
+      colStatus: '状態',
+      colApproval: '承認',
+      colWaiting: '誰待ち',
+      colAssignee: '担当',
+      colScreen: '画面',
+      colCreated: '受け付けた日時',
+      colPeople: '同じことの人数',
+      metaSep: ' ・ ',
+      noAssignee: 'なし',
+      bodyHeading: 'くわしく',
+      repliesHeading: '返事',
+      repliesEmpty: '返事はまだありません。',
+      attachmentsHeading: '添付',
+      attachmentsEmpty: '添付はありません。',
+      attachmentDeleted: '（消去済み）',
+      notifyFailed: 'この案件の知らせを送れなかったことがあります（{n} 件）',
+      me: '自分',
+      actionsHeading: '操作',
+      statusLabel: '状態を変える',
+      approvalLabel: '承認',
+      approvalNote: '理由（任意）',
+      apply: '変える',
+      replyLabel: '返事を書く',
+      replySend: '返事を送る',
+      replyMissing: '返事を書いてください。',
+      assigneeLabel: '担当の識別子',
+      assigneeSet: '担当にする',
+      assigneeMe: '自分を担当にする',
+      assigneeClear: '担当を外す',
+      assigneeMissing: '担当の識別子を入れてください。',
+      changed: '変えました。',
+      replied: '返事を送りました。',
+      actionFailed: '変えられませんでした。',
+      replyFailed: '返事を送れませんでした。書いた返事は残っています。',
+      // 「誰待ち」の見せ方。台帳の語彙が waiting_label を返せばそちらを使う。
+      waiting: { us: '運営側', them: '業務側', none: '—' },
+
+      settingsTitle: '知らせの受け取り',
+      settingsLoadFailed: '受け取りの設定を読めませんでした。',
+      notifyEnabled: '案件が動いたら、知らせを受け取る',
+      relayNote: '中継で届く人は、受け取り先を登録しなくても知らせが届きます。',
+      relayLast: '中継での最後の結果: {result}（{at}）',
+      endpointHeading: '自分の受け取り先',
+      endpointNone: '登録していません。',
+      endpointRegistered: '登録済み: 末尾 …{tail}',
+      endpointLast: '最後の結果: {result}（{at}）',
+      endpointInput: '受け取り先の URL（チャットの受信 Webhook）',
+      endpointSave: '登録する',
+      endpointSaved: '登録しました。URL は末尾だけを表示します。',
+      endpointMissing: 'URL を貼ってください。',
+      endpointNotHttps: 'https:// で始まる URL を貼ってください。',
+      endpointTest: '試しに 1 通送る',
+      endpointTesting: '送っています…',
+      endpointRemove: '外す',
+      endpointRemoveConfirm: '外すと、この受け取り先へは知らせを送りません。外しますか。',
+      endpointRemoved: '外しました。',
+      saved: '保存しました。',
+      saveFailed: '保存できませんでした。',
+      testFailed: '試しに送れませんでした。',
+      testResults: {
+        ok: '送りました。届いたかを確かめてください。',
+        http_error: '受け取り先がエラーを返しました。',
+        bad_response: '受け取り先の応答が想定と違いました。',
+        timeout: '受け取り先が時間内に応えませんでした。',
+        network: '受け取り先へつながりませんでした。',
+        not_allowed: 'この受け取り先は使えません（許可されていない宛先）。',
+        no_endpoint: '受け取り先が登録されていません。',
+        unknown: '結果が分かりませんでした（{result}）。',
+      },
+      deliveryStatus: {
+        ok: '届いた',
+        http_error: '相手がエラーを返した',
+        bad_response: '相手の応答が想定と違った',
+        timeout: '時間切れ',
+        network: 'つながらなかった',
+        not_allowed: '許可されていない宛先',
+        no_route: '届け先が無い',
+        no_endpoint: '登録が無い',
+        skipped_disabled: '受け取らない設定',
+      },
+
+      badgeSr: '未読 {n} 件',
+
+      errors: {
+        network: '台帳へつながりませんでした。通信を確かめてください。',
+        timeout: '時間内に応答がありませんでした。',
+        redirected: 'ログインの状態が切れたかもしれません。画面を開き直してから、もう一度試してください。',
+        bad_response: '台帳の応答を読めませんでした。',
+        invalid_request: '送った内容を台帳が受け付けませんでした。',
+        invalid_key: 'アプリと台帳の間の認証に失敗しました。アプリの担当者に知らせてください。',
+        out_of_scope: 'この案件は、このアプリからは扱えません。',
+        not_found: '案件が見つかりませんでした。',
+        ledger_unavailable: '台帳が止まっているか、保存できませんでした。しばらくしてから、もう一度試してください。',
+        title_too_long: '「ひとことで」が長すぎます（255 文字まで）。',
+        body_too_long: '文が長すぎます。',
+        unknown_kind: '種別が台帳の一覧にありません。画面を開き直してください。',
+        unknown_status: '状態が台帳の一覧にありません。画面を開き直してください。',
+        unknown_approval_state: '承認の値が台帳の一覧にありません。画面を開き直してください。',
+        hold_without_hold_state: '保留の期限は、承認を保留にするときだけ付けられます。',
+        file_too_large: '画像が大きすぎます。',
+        attachment_store_full: '画像の置き場がいっぱいです。',
+        attachments_not_configured: 'この台帳は画像を受け付けない設定です。',
+        endpoint_not_allowed: 'この URL は受け取り先に登録できません。',
+        status401: 'ログインの状態を確かめられませんでした。画面を開き直してください。',
+        status403: 'この操作をする権限がありません。',
+        status404: '見つかりませんでした。',
+        status413: '送ろうとしたものが大きすぎます。',
+        status5xx: '台帳か中継の口でエラーが起きました。しばらくしてから、もう一度試してください。',
+        generic: '台帳がエラーを返しました（{status}）。',
+      },
+    },
+  };
+
+  // 画像の既定の上限（設計文書 §5）。台帳の語彙が attachments を返せば、そちらで上書きする。
+  const DEFAULT_LIMITS = Object.freeze({
+    maxFiles: 5,
+    maxFileBytes: 10 * 1024 * 1024,
+    types: Object.freeze(['image/png', 'image/jpeg', 'image/webp']),
+  });
+
+  const TITLE_MAX = 255; // cases.title VARCHAR(255)。超えると台帳は切らずに拒否する
+  const URL_MAX = 1024; // cases.url VARCHAR(1024)
+  const REF_MAX = 128; // assignee_ref などの識別子
+  const NOTE_MAX = 1024; // case_events.note
+  const POLL_MS = 60000; // 未読の数を読み直す間隔
+  const REQUEST_TIMEOUT_MS = 20000;
+  const UPLOAD_TIMEOUT_MS = 60000;
+  const SAME_SCREEN_MAX = 10; // 窓の上に並べる「同じ画面の案件」の上限
+
+  const hasOwn = function (obj, key) {
+    return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
+  };
+
+  // ---------------------------------------------------------------------------
+  // 純粋な関数（DOM に触らない。component.test.js が node で確かめる）
+  // ---------------------------------------------------------------------------
+
+  /** {name} を値で置き換える。知らない名前はそのまま残す。 */
+  function fmt(template, params) {
+    return String(template).replace(/\{(\w+)\}/g, function (all, key) {
+      return hasOwn(params, key) ? String(params[key]) : all;
+    });
+  }
+
+  /** 中継の口の場所を整える。前後の空白と末尾の / を落とす。 */
+  function normalizeBase(base) {
+    if (typeof base !== 'string') return '';
+    let b = base.trim();
+    while (b.length > 0 && b.charAt(b.length - 1) === '/') b = b.slice(0, -1);
+    return b;
+  }
+
+  /** data-issuepost-base が無いとき、src の "<base>/v1/component.js" から <base> を取る。 */
+  function baseFromSrc(src) {
+    if (typeof src !== 'string') return '';
+    const m = /^(.*?)\/v1\/component\.js(?:[?#].*)?$/.exec(src.trim());
+    return m ? normalizeBase(m[1]) : '';
+  }
+
+  /** <base> と台帳のパスと問い合わせ文字列から URL を組む。空の値は付けない。 */
+  function apiUrl(base, path, query) {
+    const p = String(path || '');
+    let url = normalizeBase(base) + (p.charAt(0) === '/' ? p : '/' + p);
+    const parts = [];
+    if (query) {
+      Object.keys(query).forEach(function (key) {
+        const v = query[key];
+        if (v === undefined || v === null || v === '') return;
+        parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(v)));
+      });
+    }
+    if (parts.length > 0) url += (url.indexOf('?') >= 0 ? '&' : '?') + parts.join('&');
+    return url;
+  }
+
+  /** /v1/cases/{number}[/sub]。番号は 1 つの区切りとして符号化する。 */
+  function casePath(number, sub) {
+    let p = '/v1/cases/' + encodeURIComponent(String(number));
+    if (sub) p += '/' + sub;
+    return p;
+  }
+
+  /**
+   * 要求の見出し。**身元の見出し（Authorization・X-Issuepost-*）は付けない。**付けるのは中継の口。
+   * どの要求にも X-Requested-With: issuepost を付ける（中継の口がよそのサイトからの書き込みを断る目印。
+   * よそのサイトは事前確認なしにこの見出しを付けられない・取り決め 1）。
+   * kind が 'json' なら Content-Type: application/json。multipart は Content-Type を書かない
+   * （境界の文字列はブラウザが付ける）。
+   */
+  function requestHeaders(kind) {
+    const headers = { Accept: 'application/json', 'X-Requested-With': 'issuepost' };
+    if (kind === 'json') headers['Content-Type'] = 'application/json';
+    return headers;
+  }
+
+  const ATTACHMENTS_PATH = /^\/v1\/cases\/[^/]+\/attachments$/;
+
+  /**
+   * 要求の種類を決める。中継の口は GET・HEAD 以外を、Content-Type が application/json のときだけ通す。
+   * 例外は添付の口だけで、そこは multipart/form-data。
+   *   'none'      GET・HEAD（本文も Content-Type も無い）
+   *   'json'      それ以外。本文が無い口（reads・notify/test）も Content-Type は付ける
+   *   'multipart' POST /v1/cases/{number}/attachments に FormData を送るときだけ
+   *   'invalid'   それ以外の口へ FormData を送ろうとした（送らずに止める）
+   */
+  function requestKind(method, path, isForm) {
+    const m = String(method || 'GET').toUpperCase();
+    const p = String(path || '');
+    if (isForm) return m === 'POST' && ATTACHMENTS_PATH.test(p) ? 'multipart' : 'invalid';
+    if (m === 'GET' || m === 'HEAD') return 'none';
+    return 'json';
+  }
+
+  /** 表示のための件名の切り方。文字（コードポイント）で数え、超えたら末尾を … にする。 */
+  function truncateTitle(title, max) {
+    if (title === null || title === undefined) return '';
+    const limit = Math.max(1, Math.floor(Number(max)) || 60);
+    const chars = Array.from(String(title).replace(/\s+/g, ' ').trim());
+    if (chars.length <= limit) return chars.join('');
+    return chars.slice(0, limit - 1).join('') + '…';
+  }
+
+  /** 未読の数の表示。0 や読めない値は空（バッジを出さない）、100 以上は 99+。 */
+  function unreadBadgeText(count) {
+    if (count === null || count === undefined || count === '') return '';
+    const n = Number(count);
+    if (!isFinite(n) || n < 1) return '';
+    const whole = Math.floor(n);
+    return whole > 99 ? '99+' : String(whole);
+  }
+
+  /** 台帳の語彙に attachments の上限があればそれを、無ければ既定を使う。 */
+  function limitsFrom(vocab) {
+    const lim = { maxFiles: DEFAULT_LIMITS.maxFiles, maxFileBytes: DEFAULT_LIMITS.maxFileBytes, types: DEFAULT_LIMITS.types.slice() };
+    const a = vocab && vocab.attachments;
+    if (a && typeof a === 'object') {
+      if (typeof a.max_files === 'number' && a.max_files >= 1) lim.maxFiles = Math.floor(a.max_files);
+      if (typeof a.max_file_bytes === 'number' && a.max_file_bytes >= 1) lim.maxFileBytes = Math.floor(a.max_file_bytes);
+    }
+    return lim;
+  }
+
+  /**
+   * 画像の検査。既に付いている枚数を数えたうえで、受けるものと断るもの（理由つき）に分ける。
+   * 理由: type（png・jpeg・webp でない）・empty（0 バイト）・size（上限を超える）・count（枚数を超える）
+   */
+  function checkImages(files, existingCount, limits) {
+    const lim = limits || DEFAULT_LIMITS;
+    const accepted = [];
+    const rejected = [];
+    let count = Math.max(0, Math.floor(Number(existingCount)) || 0);
+    Array.from(files || []).forEach(function (file) {
+      let reason = '';
+      const type = file && typeof file.type === 'string' ? file.type.toLowerCase() : '';
+      if (!file || lim.types.indexOf(type) < 0) reason = 'type';
+      else if (!(file.size > 0)) reason = 'empty';
+      else if (file.size > lim.maxFileBytes) reason = 'size';
+      else if (count >= lim.maxFiles) reason = 'count';
+      if (reason) {
+        rejected.push({ file: file, reason: reason });
+      } else {
+        accepted.push(file);
+        count += 1;
+      }
+    });
+    return { accepted: accepted, rejected: rejected };
+  }
+
+  /** 断った画像の知らせ方。理由ごとに 1 文。 */
+  function imageRejectMessage(rejected, limits, t) {
+    const lim = limits || DEFAULT_LIMITS;
+    const n = { type: 0, empty: 0, size: 0, count: 0 };
+    (rejected || []).forEach(function (r) {
+      if (r && hasOwn(n, r.reason)) n[r.reason] += 1;
+    });
+    const mb = Math.floor(lim.maxFileBytes / (1024 * 1024));
+    const lines = [];
+    if (n.type) lines.push(fmt(t.rejectType, { n: n.type }));
+    if (n.empty) lines.push(fmt(t.rejectEmpty, { n: n.empty }));
+    if (n.size) lines.push(fmt(t.rejectSize, { n: n.size, mb: mb }));
+    if (n.count) lines.push(fmt(t.rejectCount, { n: n.count, max: lim.maxFiles }));
+    return lines.join(' ');
+  }
+
+  /**
+   * POST /v1/cases の本文。**reporter_ref と tenant_ref は書かない**（中継の口が付ける）。
+   * 台帳は本文が空の人の報告を拒否するので、「くわしく」が空なら「ひとことで」を本文にも入れる。
+   * place は空の欄を送らない。URL が台帳の列より長いときは、報告ごと落ちないよう URL だけを外す。
+   */
+  function buildCasePayload(input, place) {
+    const src = input || {};
+    const title = String(src.title || '').trim();
+    let body = typeof src.body === 'string' ? src.body : '';
+    if (body.trim() === '') body = title;
+    const payload = { origin: 'human', kind: String(src.kind || ''), title: title, body: body };
+    const pl = place || {};
+    const out = {};
+    [['screen_id', 'screenId'], ['feature_id', 'featureId'], ['environment', 'environment'], ['version', 'version'], ['url', 'url']].forEach(function (pair) {
+      const v = pl[pair[1]];
+      if (typeof v === 'string' && v !== '') out[pair[0]] = v;
+    });
+    if (out.url && Array.from(out.url).length > URL_MAX) delete out.url;
+    if (Object.keys(out).length > 0) payload.place = out;
+    return payload;
+  }
+
+  // PATCH /v1/cases/{number} で部品が変える欄。**変えた人（actor_ref）は入れない。**
+  // 中継の口が付ける X-Issuepost-Person を台帳が使う（取り決め 1）。assignee_ref は変える値そのもの（担当）。
+  const PATCH_FIELDS = ['status', 'approval_state', 'note', 'assignee_ref'];
+
+  /** PATCH の本文。決まった欄だけを写し、人を表す欄は呼ぶ側が何を渡しても入れない。 */
+  function buildPatchBody(changes) {
+    const src = changes || {};
+    const out = {};
+    PATCH_FIELDS.forEach(function (key) {
+      if (!hasOwn(src, key)) return;
+      const v = src[key];
+      if (key === 'assignee_ref' && v === null) out[key] = null; // 担当を外す
+      else if (typeof v === 'string') out[key] = v;
+    });
+    return out;
+  }
+
+  /** POST /v1/cases/{number}/replies の本文。**書いた人（author_ref）は入れない。** */
+  function buildReplyBody(text) {
+    return { body: typeof text === 'string' ? text : '' };
+  }
+
+  /** POST /v1/cases/{number}/people の本文。足す人は中継の口が付けるので、本文は空。 */
+  function buildPeopleBody() {
+    return {};
+  }
+
+  // ---- 書きかけ（下書き） ----
+  // 窓を閉じても書いた文と画像を失わないよう、画面ごとにページの記憶の中だけで持つ。
+  // 消すのは、案件が受け付けられたときと、本人が「やめる」を押したときだけ。
+  // ブラウザの保存領域には書かない（画像と本文を端末に残さない・送ったことにもしない）。
+
+  /** 書きかけを分ける鍵。画面 ID ごと。画面 ID が無い窓どうしは 1 つを分け合う。 */
+  function draftKey(screenId) {
+    return 'screen:' + (typeof screenId === 'string' ? screenId : '');
+  }
+
+  /** 持っておく値が無い書きかけか。種別は最初から選ばれているので数えない。 */
+  function isDraftEmpty(draft) {
+    if (!draft) return true;
+    const text = function (v) { return typeof v === 'string' && v.trim() !== ''; };
+    return !text(draft.title) && !text(draft.body) && !text(draft.feature) &&
+      !(Array.isArray(draft.files) && draft.files.length > 0);
+  }
+
+  /**
+   * 窓を閉じたときに書きかけをどうするか。
+   * 受け付けられた（sent）か「やめる」（cancel）なら 'discard'、それ以外（×・Escape・別の窓を開いた）は 'keep'。
+   */
+  function draftActionOnClose(reason, sent) {
+    if (sent) return 'discard';
+    return reason === 'cancel' ? 'discard' : 'keep';
+  }
+
+  /** 戻す値が、今の選択肢にまだあるか。無ければ空（選ばない）にする。 */
+  function restorableChoice(value, allowed) {
+    if (typeof value !== 'string' || value === '' || !Array.isArray(allowed)) return '';
+    return allowed.indexOf(value) >= 0 ? value : '';
+  }
+
+  /** 詳細に出す「知らせを送れなかった」の 1 行。notify_failed が 1 以上のときだけ。 */
+  function notifyFailedText(c, t) {
+    const v = c ? c.notify_failed : undefined;
+    let n = 0;
+    if (typeof v === 'number') n = v;
+    else if (typeof v === 'string' && /^\d+$/.test(v)) n = Number(v);
+    if (!isFinite(n) || n < 1) return '';
+    return fmt(t.notifyFailed, { n: Math.floor(n) });
+  }
+
+  /** 貼り付けたものに文字（text/plain）があるか。 */
+  function clipboardHasText(data) {
+    if (!data || !data.types) return false;
+    return Array.from(data.types).indexOf('text/plain') >= 0;
+  }
+
+  /** 貼り付けたものから画像のファイルを取り出す。items を先に見て、無ければ files を見る。 */
+  function clipboardImages(data) {
+    if (!data) return [];
+    const out = [];
+    Array.from(data.items || []).forEach(function (item) {
+      if (item && item.kind === 'file' && /^image\//i.test(item.type || '')) {
+        const f = typeof item.getAsFile === 'function' ? item.getAsFile() : null;
+        if (f) out.push(f);
+      }
+    });
+    if (out.length === 0) {
+      Array.from(data.files || []).forEach(function (f) {
+        if (f && /^image\//i.test(f.type || '')) out.push(f);
+      });
+    }
+    return out;
+  }
+
+  /** 文字を打てる欄か。ここへの文字の貼り付けは邪魔しない。 */
+  function isEditableTarget(el) {
+    if (!el || !el.tagName) return false;
+    if (el.isContentEditable) return true;
+    const tag = String(el.tagName).toUpperCase();
+    if (el.disabled || el.readOnly) return false;
+    if (tag === 'TEXTAREA') return true;
+    if (tag === 'INPUT') {
+      const type = String(el.type || 'text').toLowerCase();
+      return ['text', 'search', 'url', 'email', 'tel', 'password', 'number'].indexOf(type) >= 0;
+    }
+    return false;
+  }
+
+  /**
+   * 貼り付けをどう扱うか。画像があれば付ける。ただし文字の欄に文字ごと貼ったとき
+   * （表計算のセルのように、文字と絵が両方入っているもの）は、文字の貼り付けを優先して邪魔しない。
+   */
+  function pasteDecision(info) {
+    const i = info || {};
+    if (!(i.imageCount > 0)) return { attach: false, preventDefault: false };
+    if (i.targetEditable && i.hasText) return { attach: false, preventDefault: false };
+    return { attach: true, preventDefault: true };
+  }
+
+  /** GET /v1/people/me の roles から、出す操作を決める。 */
+  function roleActions(roles) {
+    const list = Array.isArray(roles) ? roles : [];
+    const has = function (r) { return list.indexOf(r) >= 0; };
+    return { status: has('operate'), reply: has('operate'), approval: has('approve'), assign: has('assign') };
+  }
+
+  /** 語彙の一覧から識別子の表示名を引く。無ければ識別子をそのまま出す。 */
+  function labelFor(list, id) {
+    if (id === null || id === undefined) return '';
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (item && item.id === id) return typeof item.label === 'string' && item.label !== '' ? item.label : String(id);
+      }
+    }
+    return String(id);
+  }
+
+  /** 承認が要る種別か（語彙の kinds[].requires_approval）。 */
+  function kindNeedsApproval(vocab, kind) {
+    const kinds = vocab && Array.isArray(vocab.kinds) ? vocab.kinds : [];
+    for (let i = 0; i < kinds.length; i++) {
+      if (kinds[i] && kinds[i].id === kind) return kinds[i].requires_approval === true;
+    }
+    return false;
+  }
+
+  /** 状態から「誰待ち」の表示。語彙の statuses[].waiting_label、無ければ waiting を見る。 */
+  function waitingLabel(vocab, statusId, t) {
+    const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
+    for (let i = 0; i < statuses.length; i++) {
+      const s = statuses[i];
+      if (!s || s.id !== statusId) continue;
+      if (typeof s.waiting_label === 'string' && s.waiting_label !== '') return s.waiting_label;
+      if (typeof s.waiting === 'string' && s.waiting !== '') {
+        return hasOwn(t.waiting, s.waiting) ? t.waiting[s.waiting] : s.waiting;
+      }
+    }
+    return t.none;
+  }
+
+  /**
+   * 失敗の知らせ方を選ぶ。部品の側で起きたこと（つながらない・時間切れ・転送された・読めない）、
+   * 台帳のエラーの語、HTTP の状態の順に見る。どれにも当たらなければ状態の数字を添えて出す。
+   */
+  function errorMessage(err, t) {
+    const e = err || {};
+    const m = t.errors;
+    if (typeof e.code === 'string' && e.code !== '' && hasOwn(m, e.code) && e.code.indexOf('status') !== 0 && e.code !== 'generic') {
+      return m[e.code];
+    }
+    const s = Number(e.status) || 0;
+    if (s === 400) return m.invalid_request;
+    if (s === 401) return m.status401;
+    if (s === 403) return m.status403;
+    if (s === 404) return m.status404;
+    if (s === 413) return m.status413;
+    if (s >= 500 && s <= 599) return m.status5xx;
+    return fmt(m.generic, { status: s || '?' });
+  }
+
+  /** 送ったあとの知らせ。画像が送れなかったときは、番号と送れなかった枚数を出す。 */
+  function attachmentResultMessage(number, failed, t) {
+    const f = Math.max(0, Math.floor(Number(failed)) || 0);
+    return f > 0 ? fmt(t.receivedImagesFailed, { number: number, failed: f }) : fmt(t.received, { number: number });
+  }
+
+  /** 試しに送った結果の知らせ方。 */
+  function notifyTestMessage(result, t) {
+    return hasOwn(t.testResults, result) && result !== 'unknown' ? t.testResults[result] : fmt(t.testResults.unknown, { result: String(result) });
+  }
+
+  /** 届いたかどうかの記録の見せ方。 */
+  function deliveryLabel(status, t) {
+    return hasOwn(t.deliveryStatus, status) ? t.deliveryStatus[status] : String(status || '');
+  }
+
+  /** 「自分の報告」の絞り込み。報告した人が見ている人と同じか。 */
+  function isMine(c, person) {
+    return !!(c && person && c.reporter_ref === person);
+  }
+
+  /** 受け取り先として https の URL らしいか（形だけ。許すかどうかは台帳が決める）。 */
+  function looksLikeHttpsUrl(value) {
+    return typeof value === 'string' && /^https:\/\/[^\s/?#]+[^\s]*$/i.test(value.trim());
+  }
+
+  /** 日時を利用者の時刻で YYYY-MM-DD HH:MM に。読めなければ空。 */
+  function formatDateTime(value) {
+    if (typeof value !== 'string' || value === '') return '';
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return '';
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  }
+
+  /** バイト数の見せ方。 */
+  function formatBytes(n) {
+    const v = Number(n);
+    if (!isFinite(v) || v < 0) return '';
+    if (v < 1024) return Math.floor(v) + ' B';
+    if (v < 1024 * 1024) return Math.round(v / 1024) + ' KB';
+    return (Math.round((v / (1024 * 1024)) * 10) / 10) + ' MB';
+  }
+
+  const pure = {
+    I18N: I18N,
+    DEFAULT_LIMITS: DEFAULT_LIMITS,
+    fmt: fmt,
+    normalizeBase: normalizeBase,
+    baseFromSrc: baseFromSrc,
+    apiUrl: apiUrl,
+    casePath: casePath,
+    requestHeaders: requestHeaders,
+    requestKind: requestKind,
+    truncateTitle: truncateTitle,
+    unreadBadgeText: unreadBadgeText,
+    limitsFrom: limitsFrom,
+    checkImages: checkImages,
+    imageRejectMessage: imageRejectMessage,
+    buildCasePayload: buildCasePayload,
+    buildPatchBody: buildPatchBody,
+    buildReplyBody: buildReplyBody,
+    buildPeopleBody: buildPeopleBody,
+    draftKey: draftKey,
+    isDraftEmpty: isDraftEmpty,
+    draftActionOnClose: draftActionOnClose,
+    restorableChoice: restorableChoice,
+    notifyFailedText: notifyFailedText,
+    clipboardHasText: clipboardHasText,
+    clipboardImages: clipboardImages,
+    isEditableTarget: isEditableTarget,
+    pasteDecision: pasteDecision,
+    roleActions: roleActions,
+    labelFor: labelFor,
+    kindNeedsApproval: kindNeedsApproval,
+    waitingLabel: waitingLabel,
+    errorMessage: errorMessage,
+    attachmentResultMessage: attachmentResultMessage,
+    notifyTestMessage: notifyTestMessage,
+    deliveryLabel: deliveryLabel,
+    isMine: isMine,
+    looksLikeHttpsUrl: looksLikeHttpsUrl,
+    formatDateTime: formatDateTime,
+    formatBytes: formatBytes,
+  };
+
+  if (typeof module !== 'undefined' && module && module.exports) module.exports = pure;
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (window.Issuepost) return; // 2 回読み込まれても、最初のものだけを使う
+
+  // ---------------------------------------------------------------------------
+  // ここから下はブラウザだけ
+  // ---------------------------------------------------------------------------
+  const t = I18N.ja;
+  const BASE = (function detectBase() {
+    const own = document.currentScript;
+    const tag = own && own.hasAttribute('data-issuepost-base') ? own : document.querySelector('script[data-issuepost-base]');
+    if (tag) return normalizeBase(tag.getAttribute('data-issuepost-base'));
+    return own ? baseFromSrc(own.getAttribute('src')) : '';
+  })();
+
+  /**
+   * 中継の口へ 1 回送る。返すのは { ok, status, code, data, message }。投げない。
+   * **転送（リダイレクト）は追わない。**ログインが切れてログイン画面へ飛ばされたものを、
+   * 成功（200 の HTML）と取り違えないため。2xx でも JSON として読めなければ失敗にする。
+   */
+  async function api(method, path, opts) {
+    const o = opts || {};
+    const kind = requestKind(method, path, !!o.form);
+    if (kind === 'invalid') {
+      // 添付の口以外へ multipart を送る経路は作らない。作ってしまったら送らずに止める
+      return { ok: false, status: 0, code: 'invalid_request', data: null, message: '' };
+    }
+    const init = {
+      method: method,
+      headers: requestHeaders(kind),
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+    };
+    if (kind === 'json' && o.json !== undefined) init.body = JSON.stringify(o.json);
+    else if (kind === 'multipart') init.body = o.form;
+
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timedOut = false;
+    let timer = 0;
+    if (controller) {
+      init.signal = controller.signal;
+      timer = setTimeout(function () { timedOut = true; controller.abort(); }, o.timeout || REQUEST_TIMEOUT_MS);
+    }
+    try {
+      const res = await fetch(apiUrl(BASE, path, o.query), init);
+      if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) {
+        return { ok: false, status: res.status, code: 'redirected', data: null, message: '' };
+      }
+      const text = res.status === 204 ? '' : await res.text();
+      let data = null;
+      let parsed = true;
+      if (text !== '') {
+        try { data = JSON.parse(text); } catch (e) { parsed = false; }
+      }
+      if (res.ok) {
+        if (!parsed) return { ok: false, status: res.status, code: 'bad_response', data: null, message: '' };
+        return { ok: true, status: res.status, code: '', data: data, message: '' };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        code: data && typeof data.error === 'string' ? data.error : '',
+        data: null,
+        message: data && typeof data.message === 'string' ? data.message : '',
+      };
+    } catch (e) {
+      return { ok: false, status: 0, code: timedOut ? 'timeout' : 'network', data: null, message: '' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // 語彙は設定から来るので、画面を開いている間 1 回だけ読む。失敗は覚えない（次に開いたとき読み直す）。
+  let vocabPromise = null;
+  function loadVocab() {
+    if (!vocabPromise) {
+      vocabPromise = api('GET', '/v1/vocab', { query: { lang: 'ja' } }).then(function (res) {
+        if (res.ok && res.data && Array.isArray(res.data.kinds)) return res.data;
+        vocabPromise = null;
+        throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
+      });
+    }
+    return vocabPromise;
+  }
+
+  // 見ている人と役割は、窓を開くたびに読む。ページを読み直さずにログインし直すアプリでも、
+  // 前の人の役割や「自分の報告」を出さないため。
+  function loadMe() {
+    return api('GET', '/v1/people/me').then(function (res) {
+      if (res.ok && res.data && typeof res.data === 'object') return res.data;
+      throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
+    });
+  }
+
+  function loadUnread() {
+    return api('GET', '/v1/people/me/unread').then(function (res) {
+      if (res.ok && res.data && typeof res.data === 'object') return res.data;
+      throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // DOM の組み立て。**innerHTML は使わない。**文字はすべて textContent か文字のノード。
+  // ---------------------------------------------------------------------------
+  const PROPS = { value: 1, checked: 1, disabled: 1, selected: 1, hidden: 1, readOnly: 1 };
+  let idSeq = 0;
+  function uid(prefix) {
+    idSeq += 1;
+    return 'issuepost-' + prefix + '-' + idSeq;
+  }
+
+  function add(parent, child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) {
+      child.forEach(function (c) { add(parent, c); });
+      return;
+    }
+    parent.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
+  }
+
+  function h(tag, attrs) {
+    const el = document.createElement(tag);
+    const props = [];
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        const v = attrs[key];
+        if (v === null || v === undefined) return;
+        if (key === 'text') { el.textContent = String(v); return; }
+        if (key === 'class') { el.className = String(v); return; }
+        if (key.slice(0, 2) === 'on' && typeof v === 'function') { el.addEventListener(key.slice(2), v); return; }
+        if (hasOwn(PROPS, key)) { props.push([key, v]); return; }
+        if (v === false) return;
+        el.setAttribute(key, v === true ? '' : String(v));
+      });
+    }
+    for (let i = 2; i < arguments.length; i++) add(el, arguments[i]);
+    props.forEach(function (p) { el[p[0]] = p[1]; });
+    return el;
+  }
+
+  function button(text, opts) {
+    const o = opts || {};
+    return h('button', {
+      type: 'button',
+      class: 'issuepost-btn' + (o.primary ? ' issuepost-btn-primary' : '') + (o.small ? ' issuepost-btn-small' : ''),
+      text: text,
+      onclick: o.onclick,
+      disabled: o.disabled ? true : null,
+      'aria-label': o.label || null,
+    });
+  }
+
+  /** 知らせの欄。失敗は assertive、それ以外は polite で読み上げる。 */
+  function messageArea() {
+    return h('div', { class: 'issuepost-msg', role: 'status', 'aria-live': 'polite', hidden: true });
+  }
+
+  function showMsg(area, lines, kind) {
+    const list = (Array.isArray(lines) ? lines : [lines]).filter(function (s) { return typeof s === 'string' && s !== ''; });
+    area.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
+    area.className = 'issuepost-msg' + (kind ? ' issuepost-msg-' + kind : '');
+    area.textContent = '';
+    list.forEach(function (s) { area.appendChild(h('p', { text: s })); });
+    area.hidden = list.length === 0;
+  }
+
+  function field(labelText, control, opts) {
+    const o = opts || {};
+    const label = h('label', { class: 'issuepost-label', for: control.id }, labelText,
+      o.required ? h('span', { class: 'issuepost-req', text: t.required }) : null);
+    return h('div', { class: 'issuepost-field' }, label, control, o.hint ? h('p', { class: 'issuepost-note', text: o.hint }) : null);
+  }
+
+  // ---------------------------------------------------------------------------
+  // 窓（1 度に 1 枚だけ）
+  // ---------------------------------------------------------------------------
+  const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  let current = null;
+  // 書きかけ。鍵は draftKey(画面 ID)。ページの記憶の中だけに持つ
+  const drafts = new Map();
+
+  function createDialog(title, variant) {
+    if (current) {
+      if (current.busy) {
+        current.dialog.focus();
+        return null;
+      }
+      closeDialog();
+    }
+    const opener = document.activeElement;
+    const titleId = uid('title');
+    const closeBtn = h('button', { type: 'button', class: 'issuepost-icon-btn', 'aria-label': t.close, text: '×' });
+    const body = h('div', { class: 'issuepost-dialog-body' });
+    const footer = h('div', { class: 'issuepost-dialog-foot' });
+    const dialog = h('div', {
+      class: 'issuepost-dialog issuepost-dialog-' + variant,
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-labelledby': titleId,
+      tabindex: '-1',
+    },
+    h('div', { class: 'issuepost-dialog-head' }, h('h2', { id: titleId, class: 'issuepost-title', text: title }), closeBtn),
+    body,
+    footer);
+    const root = h('div', { class: 'issuepost issuepost-layer' }, h('div', { class: 'issuepost-backdrop' }), dialog);
+    const d = { root: root, dialog: dialog, body: body, footer: footer, closeBtn: closeBtn, opener: opener, busy: false, cleanups: [] };
+
+    closeBtn.addEventListener('click', function () { closeDialog(); });
+    root.addEventListener('keydown', function (e) { onDialogKeydown(d, e); });
+    // 窓の外へ移ったフォーカスは窓へ戻す（背景はこの間触れない）
+    const onFocusIn = function (e) {
+      if (current === d && !root.contains(e.target)) d.dialog.focus();
+    };
+    document.addEventListener('focusin', onFocusIn);
+    d.cleanups.push(function () { document.removeEventListener('focusin', onFocusIn); });
+
+    document.body.appendChild(root);
+    current = d;
+    return d;
+  }
+
+  function setBusy(d, busy) {
+    d.busy = busy;
+    d.closeBtn.disabled = busy;
+    if (busy) d.dialog.setAttribute('aria-busy', 'true');
+    else d.dialog.removeAttribute('aria-busy');
+  }
+
+  /** 送っている間は窓の操作を止める。止める前から止まっていたものは、戻すときも止めたまま。 */
+  function lockControls(d, locked) {
+    const els = d.dialog.querySelectorAll('input, select, textarea, button');
+    Array.prototype.forEach.call(els, function (el) {
+      if (el === d.closeBtn) return;
+      if (locked) {
+        if (!el.disabled) {
+          el.disabled = true;
+          el.setAttribute('data-issuepost-locked', '');
+        }
+      } else if (el.hasAttribute('data-issuepost-locked')) {
+        el.disabled = false;
+        el.removeAttribute('data-issuepost-locked');
+      }
+    });
+    setBusy(d, locked);
+  }
+
+  function closeDialog() {
+    const d = current;
+    if (!d || d.busy) return;
+    current = null;
+    d.cleanups.forEach(function (fn) {
+      try { fn(); } catch (e) { /* 片付けの失敗で閉じるのを止めない */ }
+    });
+    if (d.root.parentNode) d.root.parentNode.removeChild(d.root);
+    if (d.opener && typeof d.opener.focus === 'function' && document.documentElement.contains(d.opener)) d.opener.focus();
+    refreshBadges();
+  }
+
+  function onDialogKeydown(d, e) {
+    if (e.key === 'Escape' || e.key === 'Esc') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!d.busy) closeDialog();
+      return;
+    }
+    if (e.key !== 'Tab') return;
+    const items = Array.prototype.filter.call(d.dialog.querySelectorAll(FOCUSABLE), function (el) {
+      return el.offsetParent !== null || el === document.activeElement;
+    });
+    if (items.length === 0) {
+      e.preventDefault();
+      d.dialog.focus();
+      return;
+    }
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey && (active === first || active === d.dialog)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && active === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  function guard(promise) {
+    promise.catch(function (e) {
+      if (window.console && typeof window.console.error === 'function') window.console.error('issuepost:', e);
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // 報告の窓
+  // ---------------------------------------------------------------------------
+  function canCapture() {
+    return !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+  }
+
+  function delay(ms) {
+    return new Promise(function (resolve) { setTimeout(resolve, ms); });
+  }
+
+  /** 画面の共有から 1 コマを絵にする。png が上限を超えるときは jpeg にする。 */
+  function grabFrame(stream, maxBytes) {
+    return new Promise(function (resolve, reject) {
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      const giveUp = setTimeout(function () { reject(new Error('frame timeout')); }, 10000);
+      video.onloadedmetadata = function () {
+        video.play().then(function () {
+          // 窓を隠したあとの画面が届くまで少し待つ
+          return delay(300);
+        }).then(function () {
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx || !canvas.width || !canvas.height) throw new Error('no frame');
+          ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+          canvas.toBlob(function (png) {
+            if (png && png.size <= maxBytes) {
+              clearTimeout(giveUp);
+              resolve(png);
+              return;
+            }
+            canvas.toBlob(function (jpeg) {
+              clearTimeout(giveUp);
+              if (jpeg) resolve(jpeg);
+              else reject(new Error('encode failed'));
+            }, 'image/jpeg', 0.85);
+          }, 'image/png');
+        }).catch(function (err) {
+          clearTimeout(giveUp);
+          reject(err);
+        });
+      };
+    });
+  }
+
+  function stamp() {
+    const d = new Date();
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+  }
+
+  function blobToFile(blob, name) {
+    try {
+      return new File([blob], name, { type: blob.type });
+    } catch (e) {
+      blob.name = name;
+      return blob;
+    }
+  }
+
+  function fileNameFor(file, index) {
+    if (file && typeof file.name === 'string' && file.name !== '') return file.name;
+    const ext = file && file.type === 'image/jpeg' ? 'jpg' : (file && file.type === 'image/webp' ? 'webp' : 'png');
+    return 'image-' + (index + 1) + '.' + ext;
+  }
+
+  function openReport(options) {
+    const o = options && typeof options === 'object' ? options : {};
+    const d = createDialog(t.reportTitle, 'report');
+    if (!d) return Promise.resolve();
+    let limits = limitsFrom(null);
+    const state = { files: [], sent: false };
+    const urls = new Map();
+    const features = Array.isArray(o.featureIds)
+      ? o.featureIds.filter(function (f) { return f && typeof f.id === 'string' && f.id !== ''; })
+      : [];
+    // 同じ画面で書きかけがあれば戻す
+    const key = draftKey(o.screenId);
+    const saved = drafts.get(key) || null;
+    if (saved) state.files = saved.files.slice();
+
+    // 同じ画面の、まだ終わっていない案件
+    const sameHeadingId = uid('same');
+    const sameList = h('ul', { class: 'issuepost-same-list' });
+    const sameMsg = messageArea();
+    const same = h('section', { class: 'issuepost-same', 'aria-labelledby': sameHeadingId, hidden: true },
+      h('h3', { id: sameHeadingId, class: 'issuepost-subtitle', text: t.sameTitle }),
+      h('p', { class: 'issuepost-note', text: t.sameHint }),
+      sameList,
+      sameMsg);
+
+    // 書く欄
+    const kindSelect = h('select', { id: uid('kind'), class: 'issuepost-input', 'aria-required': 'true', disabled: true },
+      h('option', { value: '', text: t.loading }));
+    const titleInput = h('input', {
+      id: uid('title-input'), class: 'issuepost-input', type: 'text', maxlength: String(TITLE_MAX),
+      autocomplete: 'off', 'aria-required': 'true',
+    });
+    const bodyInput = h('textarea', { id: uid('body'), class: 'issuepost-input issuepost-textarea', rows: '6', placeholder: t.bodyHint });
+    let featureSelect = null;
+    if (features.length > 0) {
+      featureSelect = h('select', { id: uid('feature'), class: 'issuepost-input' },
+        h('option', { value: '', text: t.featureNone }),
+        features.map(function (f) {
+          return h('option', { value: f.id, text: typeof f.label === 'string' && f.label !== '' ? f.label : f.id });
+        }));
+    }
+
+    // 画像
+    const fileInput = h('input', { type: 'file', accept: DEFAULT_LIMITS.types.join(','), multiple: true, hidden: true, tabindex: '-1' });
+    const dropBtn = h('button', { type: 'button', class: 'issuepost-drop' },
+      h('span', { class: 'issuepost-drop-main', text: t.dropZone }),
+      h('span', { class: 'issuepost-drop-sub', text: t.pasteHint }));
+    const thumbs = h('ul', { class: 'issuepost-thumbs' });
+    const countEl = h('span', { class: 'issuepost-count' });
+    const ruleEl = h('p', { class: 'issuepost-note' });
+    const imageMsg = messageArea();
+    const captureBtn = canCapture() ? button(t.capture, { small: true }) : null;
+    const captureNote = captureBtn ? null : h('p', { class: 'issuepost-note', text: t.captureUnsupported });
+    const imagesHeadingId = uid('images');
+    const images = h('div', { class: 'issuepost-images', role: 'group', 'aria-labelledby': imagesHeadingId },
+      h('div', { class: 'issuepost-images-head' },
+        h('span', { id: imagesHeadingId, class: 'issuepost-label', text: t.imagesLabel }), countEl),
+      dropBtn, fileInput, ruleEl, thumbs,
+      h('div', { class: 'issuepost-capture-row' }, captureBtn, captureNote),
+      imageMsg);
+
+    const formMsg = messageArea();
+    const form = h('div', { class: 'issuepost-form' },
+      saved ? h('p', { class: 'issuepost-note issuepost-draft-note', text: t.draftRestored }) : null,
+      field(t.kindLabel, kindSelect, { required: true }),
+      field(t.titleLabel, titleInput, { required: true }),
+      field(t.bodyLabel, bodyInput),
+      featureSelect ? field(t.featureLabel, featureSelect) : null,
+      images);
+
+    const sendBtn = button(t.send, { primary: true, disabled: true });
+    // 「やめる」だけが書きかけを捨てる。×・Escape で閉じたときは持っておく
+    const cancelBtn = button(t.cancel, {
+      onclick: function () {
+        d.closeReason = 'cancel';
+        closeDialog();
+      },
+    });
+
+    add(d.body, [same, form, formMsg]);
+    add(d.footer, [cancelBtn, sendBtn]);
+
+    if (saved) {
+      titleInput.value = typeof saved.title === 'string' ? saved.title : '';
+      bodyInput.value = typeof saved.body === 'string' ? saved.body : '';
+      if (featureSelect) featureSelect.value = restorableChoice(saved.feature, features.map(function (f) { return f.id; }));
+    }
+
+    d.cleanups.push(function () {
+      if (draftActionOnClose(d.closeReason, state.sent) === 'discard') {
+        drafts.delete(key);
+        return;
+      }
+      const draft = {
+        // 種別の一覧が読めていないときは、前に選んでいた種別をそのまま持つ
+        kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
+        title: titleInput.value,
+        body: bodyInput.value,
+        feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
+        files: state.files.slice(),
+      };
+      if (isDraftEmpty(draft)) drafts.delete(key);
+      else drafts.set(key, draft);
+    });
+
+    function renderLimits() {
+      ruleEl.textContent = fmt(t.imagesRule, { mb: Math.floor(limits.maxFileBytes / (1024 * 1024)), max: limits.maxFiles });
+      countEl.textContent = fmt(t.imagesCount, { n: state.files.length, max: limits.maxFiles });
+    }
+
+    function renderThumbs() {
+      thumbs.textContent = '';
+      state.files.forEach(function (file, i) {
+        let url = urls.get(file);
+        if (!url) {
+          url = URL.createObjectURL(file);
+          urls.set(file, url);
+        }
+        const n = i + 1;
+        thumbs.appendChild(h('li', { class: 'issuepost-thumb' },
+          h('img', { src: url, alt: fmt(t.thumbAlt, { i: n }) }),
+          h('button', {
+            type: 'button',
+            class: 'issuepost-thumb-remove',
+            'aria-label': fmt(t.removeImage, { i: n }),
+            text: '×',
+            onclick: function () { removeFile(file); },
+          })));
+      });
+      renderLimits();
+    }
+
+    function addFiles(list) {
+      if (d.busy || state.sent) return;
+      const res = checkImages(list, state.files.length, limits);
+      res.accepted.forEach(function (f) { state.files.push(f); });
+      if (res.accepted.length > 0) renderThumbs();
+      const lines = [];
+      if (res.accepted.length > 0) lines.push(fmt(t.imagesAdded, { n: res.accepted.length }));
+      const rejected = imageRejectMessage(res.rejected, limits, t);
+      if (rejected) lines.push(rejected);
+      showMsg(imageMsg, lines, res.rejected.length > 0 ? 'error' : null);
+    }
+
+    function removeFile(file) {
+      const index = state.files.indexOf(file);
+      if (index < 0 || d.busy || state.sent) return;
+      state.files.splice(index, 1);
+      const url = urls.get(file);
+      if (url) URL.revokeObjectURL(url);
+      urls.delete(file);
+      renderThumbs();
+      showMsg(imageMsg, '');
+      const removes = thumbs.querySelectorAll('.issuepost-thumb-remove');
+      const next = removes[Math.min(index, removes.length - 1)];
+      (next || dropBtn).focus();
+    }
+
+    d.cleanups.push(function () {
+      urls.forEach(function (u) { URL.revokeObjectURL(u); });
+      urls.clear();
+    });
+
+    dropBtn.addEventListener('click', function () { fileInput.click(); });
+    fileInput.addEventListener('change', function () {
+      addFiles(Array.from(fileInput.files || []));
+      fileInput.value = '';
+    });
+
+    // 貼り付け: 窓のどこを選んでいても画像が付く。文字の欄への文字の貼り付けはそのまま通す。
+    const onPaste = function (e) {
+      if (current !== d || d.busy || state.sent) return;
+      const target = e.target;
+      const inside = target === document.body || target === document.documentElement || target === document || d.root.contains(target);
+      if (!inside) return;
+      const files = clipboardImages(e.clipboardData);
+      const decision = pasteDecision({
+        imageCount: files.length,
+        hasText: clipboardHasText(e.clipboardData),
+        targetEditable: isEditableTarget(target),
+      });
+      if (decision.preventDefault) e.preventDefault();
+      if (decision.attach) addFiles(files);
+    };
+    document.addEventListener('paste', onPaste);
+    d.cleanups.push(function () { document.removeEventListener('paste', onPaste); });
+
+    // ドラッグ: 持ってきている間は枠の色を変える。窓の外（背景）へ落としても、ページを離れずに付く。
+    let dragDepth = 0;
+    const carriesFiles = function (e) {
+      return !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf('Files') >= 0);
+    };
+    d.root.addEventListener('dragenter', function (e) {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      if (d.busy || state.sent) return;
+      dragDepth += 1;
+      d.dialog.classList.add('issuepost-dragging');
+    });
+    d.root.addEventListener('dragover', function (e) {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = d.busy || state.sent ? 'none' : 'copy';
+    });
+    d.root.addEventListener('dragleave', function (e) {
+      if (!carriesFiles(e)) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) d.dialog.classList.remove('issuepost-dragging');
+    });
+    d.root.addEventListener('drop', function (e) {
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      dragDepth = 0;
+      d.dialog.classList.remove('issuepost-dragging');
+      addFiles(Array.from(e.dataTransfer.files || []));
+    });
+
+    // この画面を撮る: 撮る間は窓を隠し、終わったら戻す
+    if (captureBtn) {
+      captureBtn.addEventListener('click', function () { guard(capture()); });
+    }
+    async function capture() {
+      if (d.busy || state.sent) return;
+      if (state.files.length >= limits.maxFiles) {
+        showMsg(imageMsg, fmt(t.rejectCount, { n: 1, max: limits.maxFiles }), 'error');
+        return;
+      }
+      showMsg(imageMsg, t.capturing);
+      d.root.classList.add('issuepost-capturing');
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, preferCurrentTab: true });
+        const blob = await grabFrame(stream, limits.maxFileBytes);
+        const ext = blob.type === 'image/jpeg' ? 'jpg' : 'png';
+        addFiles([blobToFile(blob, 'screen-' + stamp() + '.' + ext)]);
+      } catch (err) {
+        showMsg(imageMsg, err && err.name === 'NotAllowedError' ? t.captureCancelled : t.captureFailed, err && err.name === 'NotAllowedError' ? null : 'error');
+      } finally {
+        if (stream) stream.getTracks().forEach(function (track) { track.stop(); });
+        d.root.classList.remove('issuepost-capturing');
+        if (current === d) captureBtn.focus();
+      }
+    }
+
+    // 送る
+    sendBtn.addEventListener('click', function () { guard(submit()); });
+    async function submit() {
+      if (d.busy || state.sent) return;
+      showMsg(formMsg, '');
+      const kind = kindSelect.value;
+      const title = titleInput.value.trim();
+      if (!kind) {
+        showMsg(formMsg, t.kindMissing, 'error');
+        kindSelect.focus();
+        return;
+      }
+      if (!title) {
+        titleInput.setAttribute('aria-invalid', 'true');
+        showMsg(formMsg, t.titleMissing, 'error');
+        titleInput.focus();
+        return;
+      }
+      titleInput.removeAttribute('aria-invalid');
+
+      const payload = buildCasePayload(
+        { kind: kind, title: title, body: bodyInput.value },
+        {
+          screenId: typeof o.screenId === 'string' ? o.screenId : '',
+          featureId: featureSelect ? featureSelect.value : '',
+          environment: typeof o.environment === 'string' ? o.environment : '',
+          version: typeof o.version === 'string' ? o.version : '',
+          url: typeof o.url === 'string' ? o.url : String(location.href).split(/[?#]/)[0],
+        });
+
+      lockControls(d, true);
+      showMsg(formMsg, t.sending);
+      const res = await api('POST', '/v1/cases', { json: payload });
+      const number = res.ok && res.data && typeof res.data.number === 'string' ? res.data.number : '';
+      if (!number) {
+        // **番号が無ければ、受け付けたとは出さない。**書いた文も画像も窓に残す。預からない。
+        lockControls(d, false);
+        const unknown = res.ok || res.code === 'timeout' || res.code === 'bad_response';
+        showMsg(formMsg, unknown ? [t.sendUnknown, t.textKept] : [t.sendFailed, errorMessage(res, t), t.textKept], 'error');
+        return;
+      }
+
+      // 案件は受け付けられた。書きかけはここで捨てる（残すと、同じことを 2 件送らせることになる）
+      state.sent = true;
+      drafts.delete(key);
+      let failed = 0;
+      for (let i = 0; i < state.files.length; i++) {
+        showMsg(formMsg, fmt(t.sendingImages, { i: i + 1, n: state.files.length }));
+        const fd = new FormData();
+        fd.append('file', state.files[i], fileNameFor(state.files[i], i));
+        const r = await api('POST', casePath(number, 'attachments'), { form: fd, timeout: UPLOAD_TIMEOUT_MS });
+        if (!r.ok || !r.data || r.data.id === undefined || r.data.id === null) failed += 1;
+      }
+      setBusy(d, false);
+      showDone(number, failed);
+    }
+
+    function showDone(number, failed) {
+      d.body.textContent = '';
+      d.footer.textContent = '';
+      d.body.appendChild(h('div', { class: 'issuepost-result' + (failed > 0 ? ' issuepost-msg-error' : ' issuepost-msg-ok'), role: failed > 0 ? 'alert' : 'status' },
+        h('p', { class: 'issuepost-result-main', text: attachmentResultMessage(number, failed, t) })));
+      const closeBtn = button(t.close, { primary: true, onclick: function () { closeDialog(); } });
+      add(d.footer, [button(t.openList, { onclick: function () { closeDialog(); guard(openListDialog()); } }), closeBtn]);
+      closeBtn.focus();
+    }
+
+    if (state.files.length > 0) renderThumbs();
+    else renderLimits();
+    titleInput.focus();
+
+    // 語彙（種別・状態の言葉）と、同じ画面の案件と、見ている人を並べて読む。
+    // 種別が読めなければ送れない（台帳は一覧に無い種別を拒否する）。書いた文は残したまま読み直せる。
+    function loadKinds() {
+      return loadVocab().then(function (vocab) {
+        if (current !== d) return vocab;
+        limits = limitsFrom(vocab);
+        renderLimits();
+        kindSelect.textContent = '';
+        vocab.kinds.forEach(function (k) {
+          if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
+        });
+        const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
+        if (wanted) kindSelect.value = wanted;
+        kindSelect.disabled = false;
+        sendBtn.disabled = kindSelect.options.length === 0;
+        showMsg(formMsg, '');
+        return vocab;
+      }, function (err) {
+        if (current !== d) return null;
+        kindSelect.textContent = '';
+        kindSelect.appendChild(h('option', { value: '', text: t.kindLoadFailed }));
+        showMsg(formMsg, [t.kindLoadFailed, errorMessage(err, t)], 'error');
+        formMsg.appendChild(button(t.retry, {
+          small: true,
+          onclick: function () {
+            showMsg(formMsg, t.loading);
+            guard(loadKinds());
+          },
+        }));
+        return null;
+      });
+    }
+    const vocabReady = loadKinds();
+
+    if (typeof o.screenId === 'string' && o.screenId !== '') {
+      const sameReady = api('GET', '/v1/cases', { query: { screen_id: o.screenId, open: 1 } });
+      return Promise.all([sameReady, vocabReady, loadMe().catch(function () { return null; })]).then(function (all) {
+        if (current !== d || state.sent) return;
+        const res = all[0];
+        const vocab = all[1];
+        const me = all[2];
+        if (!res.ok || !res.data || !Array.isArray(res.data.cases)) {
+          same.hidden = false;
+          showMsg(sameMsg, t.sameLoadFailed, 'error');
+          return;
+        }
+        const cases = res.data.cases.slice(0, SAME_SCREEN_MAX);
+        if (cases.length === 0) return;
+        cases.forEach(function (c) { sameList.appendChild(sameItem(c, vocab, me)); });
+        same.hidden = false;
+      });
+    }
+    return vocabReady.then(function () {});
+
+    function sameItem(c, vocab, me) {
+      const itemMsg = messageArea();
+      const mine = me && isMine(c, me.person);
+      const action = mine
+        ? h('span', { class: 'issuepost-same-done', text: t.sameMine })
+        : button(t.sameButton, { small: true });
+      const li = h('li', { class: 'issuepost-same-item' },
+        h('div', { class: 'issuepost-same-main' },
+          h('span', { class: 'issuepost-number', text: c.number }),
+          h('span', { class: 'issuepost-pill', text: labelFor(vocab && vocab.statuses, c.status) }),
+          h('span', { class: 'issuepost-same-title', title: c.title, text: truncateTitle(c.title, 60) })),
+        action,
+        itemMsg);
+      if (!mine) {
+        action.addEventListener('click', function () {
+          guard((async function () {
+            if (d.busy || state.sent) return;
+            action.disabled = true;
+            const r = await api('POST', casePath(c.number, 'people'), { json: buildPeopleBody() });
+            if (current !== d) return;
+            if (!r.ok) {
+              action.disabled = false;
+              showMsg(itemMsg, [t.sameFailed, errorMessage(r, t)], 'error');
+              return;
+            }
+            const done = h('span', { class: 'issuepost-same-done', text: r.data && r.data.added === false ? t.sameAlready : t.sameDone });
+            li.replaceChild(done, action);
+            showMsg(itemMsg, '');
+          })());
+        });
+      }
+      return li;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // 一覧と詳細
+  // ---------------------------------------------------------------------------
+  function openListDialog() {
+    const d = createDialog(t.listTitle, 'list');
+    if (!d) return Promise.resolve();
+    const view = { cases: [], cursor: '', mine: false, me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '' };
+
+    const filterAll = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'true', text: t.filterAll });
+    const filterMine = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'false', text: t.filterMine, disabled: true });
+    const rows = h('ul', { class: 'issuepost-rows' });
+    const moreBtn = button(t.loadMore, { small: true });
+    moreBtn.hidden = true;
+    const listMsg = messageArea();
+    const listView = h('div', { class: 'issuepost-listview' },
+      h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
+      rows,
+      h('div', { class: 'issuepost-more' }, moreBtn),
+      listMsg);
+    const detailView = h('div', { class: 'issuepost-detailview', hidden: true });
+    add(d.body, [listView, detailView]);
+    add(d.footer, button(t.close, { onclick: function () { closeDialog(); } }));
+
+    function setFilter(mine) {
+      view.mine = mine;
+      filterAll.setAttribute('aria-pressed', mine ? 'false' : 'true');
+      filterMine.setAttribute('aria-pressed', mine ? 'true' : 'false');
+      renderRows();
+    }
+    filterAll.addEventListener('click', function () { setFilter(false); });
+    filterMine.addEventListener('click', function () { setFilter(true); });
+    moreBtn.addEventListener('click', function () { guard(loadPage(view.cursor)); });
+
+    function renderRows() {
+      rows.textContent = '';
+      const person = view.me && view.me.person;
+      const shown = view.mine ? view.cases.filter(function (c) { return isMine(c, person); }) : view.cases;
+      if (view.loaded && shown.length === 0) {
+        rows.appendChild(h('li', { class: 'issuepost-empty', text: view.mine ? t.listMineEmpty : t.listEmpty }));
+      }
+      shown.forEach(function (c) { rows.appendChild(h('li', null, rowButton(c))); });
+      moreBtn.hidden = !view.cursor;
+    }
+
+    function rowButton(c) {
+      const statuses = view.vocab && view.vocab.statuses;
+      const meta = [
+        t.colWaiting + ': ' + waitingLabel(view.vocab, c.status, t),
+        t.colAssignee + ': ' + (c.assignee_ref ? c.assignee_ref : t.noAssignee),
+      ].join(t.metaSep);
+      return h('button', {
+        type: 'button',
+        class: 'issuepost-row',
+        'data-number': c.number,
+        onclick: function () { guard(openDetail(c.number)); },
+      },
+      h('span', { class: 'issuepost-row-head' },
+        h('span', { class: 'issuepost-number', text: c.number }),
+        h('span', { class: 'issuepost-pill', text: labelFor(statuses, c.status) }),
+        view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null),
+      h('span', { class: 'issuepost-row-title', text: truncateTitle(c.title, 80) }),
+      h('span', { class: 'issuepost-row-meta', text: meta }));
+    }
+
+    async function loadPage(cursor) {
+      moreBtn.disabled = true;
+      showMsg(listMsg, t.loading);
+      const res = await api('GET', '/v1/cases', { query: cursor ? { cursor: cursor } : null });
+      if (current !== d) return;
+      moreBtn.disabled = false;
+      if (!res.ok || !res.data || !Array.isArray(res.data.cases)) {
+        showMsg(listMsg, [t.listLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        listMsg.appendChild(button(t.retry, { small: true, onclick: function () { guard(loadPage(cursor)); } }));
+        return;
+      }
+      view.cases = view.cases.concat(res.data.cases.filter(function (c) { return c && typeof c.number === 'string'; }));
+      view.cursor = typeof res.data.next_cursor === 'string' ? res.data.next_cursor : '';
+      view.loaded = true;
+      showMsg(listMsg, '');
+      renderRows();
+    }
+
+    function backToList() {
+      detailView.hidden = true;
+      detailView.textContent = '';
+      listView.hidden = false;
+      renderRows();
+      const row = view.openNumber ? rows.querySelector('[data-number="' + cssEscape(view.openNumber) + '"]') : null;
+      (row || filterAll).focus();
+    }
+
+    async function openDetail(number) {
+      view.openNumber = number;
+      listView.hidden = true;
+      detailView.hidden = false;
+      detailView.textContent = '';
+      const backBtn = button(t.back, { small: true, onclick: backToList });
+      const msg = messageArea();
+      add(detailView, [backBtn, msg]);
+      showMsg(msg, t.loading);
+      backBtn.focus();
+      const res = await api('GET', casePath(number));
+      if (current !== d || view.openNumber !== number || detailView.hidden) return;
+      if (!res.ok || !res.data || typeof res.data.number !== 'string') {
+        showMsg(msg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        return;
+      }
+      renderDetail(res.data, '');
+      // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
+      guard(api('POST', casePath(number, 'reads')).then(function (r) {
+        if (r.ok) view.unread.delete(number);
+      }));
+    }
+
+    async function reloadDetail(number, okMessage, focusKey) {
+      const res = await api('GET', casePath(number));
+      if (current !== d || view.openNumber !== number || detailView.hidden) return;
+      if (!res.ok || !res.data || typeof res.data.number !== 'string') {
+        renderDetail(null, '');
+        return;
+      }
+      // 一覧の行も新しい値にする
+      view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
+      renderDetail(res.data, okMessage, focusKey);
+    }
+
+    function renderDetail(c, okMessage, focusKey) {
+      detailView.textContent = '';
+      const backBtn = button(t.back, { small: true, onclick: backToList });
+      const msg = messageArea();
+      if (!c) {
+        add(detailView, [backBtn, msg]);
+        showMsg(msg, t.detailLoadFailed, 'error');
+        return;
+      }
+      const vocab = view.vocab;
+      const me = view.me;
+      const heading = h('h3', { class: 'issuepost-detail-title', tabindex: '-1', text: c.title });
+      const place = c.place && typeof c.place === 'object' ? c.place : {};
+      // 知らせを送れなかったことがあれば、状態のすぐ下に 1 行（設計文書 受入条件 24）
+      const notifyFailed = notifyFailedText(c, t);
+      const statusCell = [
+        labelFor(vocab && vocab.statuses, c.status),
+        notifyFailed ? h('span', { class: 'issuepost-notify-failed', text: notifyFailed }) : null,
+      ];
+      const rowsDl = [
+        [t.colNumber, c.number],
+        [t.colKind, labelFor(vocab && vocab.kinds, c.kind)],
+        [t.colStatus, statusCell],
+        [t.colApproval, labelFor(vocab && vocab.approval_states, c.approval_state)],
+        [t.colWaiting, waitingLabel(vocab, c.status, t)],
+        [t.colAssignee, c.assignee_ref ? c.assignee_ref : t.noAssignee],
+        [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
+        [t.colCreated, formatDateTime(c.created_at) || t.none],
+      ];
+      if (typeof c.people === 'number' && c.people > 0) rowsDl.push([t.colPeople, String(c.people)]);
+      const dl = h('dl', { class: 'issuepost-dl' }, rowsDl.map(function (r) {
+        return [h('dt', { text: r[0] }), h('dd', null, r[1])];
+      }));
+
+      const sections = [
+        h('section', { class: 'issuepost-section' },
+          h('h4', { class: 'issuepost-subtitle', text: t.bodyHeading }),
+          h('div', { class: 'issuepost-text', text: typeof c.body === 'string' ? c.body : '' })),
+      ];
+      if (Array.isArray(c.replies)) {
+        sections.push(h('section', { class: 'issuepost-section' },
+          h('h4', { class: 'issuepost-subtitle', text: t.repliesHeading }),
+          c.replies.length === 0
+            ? h('p', { class: 'issuepost-note', text: t.repliesEmpty })
+            : h('ul', { class: 'issuepost-replies' }, c.replies.map(function (r) {
+              const who = r && me && r.author_ref === me.person ? t.me : (r && r.author_ref) || '';
+              const when = formatDateTime(r && (r.replied_at || r.created_at));
+              return h('li', { class: 'issuepost-reply' },
+                h('p', { class: 'issuepost-reply-meta', text: [who, when].filter(Boolean).join(t.metaSep) }),
+                h('div', { class: 'issuepost-text', text: r && typeof r.body === 'string' ? r.body : '' }));
+            }))));
+      }
+      if (Array.isArray(c.attachments)) {
+        sections.push(h('section', { class: 'issuepost-section' },
+          h('h4', { class: 'issuepost-subtitle', text: t.attachmentsHeading }),
+          c.attachments.length === 0
+            ? h('p', { class: 'issuepost-note', text: t.attachmentsEmpty })
+            : h('ul', { class: 'issuepost-files' }, c.attachments.map(function (a) {
+              const gone = a && (a.deleted === true || !!a.deleted_at);
+              const size = a ? formatBytes(a.size_bytes) : '';
+              return h('li', { text: ((a && a.filename) || '') + (size ? '（' + size + '）' : '') + (gone ? t.attachmentDeleted : '') });
+            }))));
+      }
+
+      add(detailView, [backBtn, heading, dl, sections]);
+      const actions = actionSections(c);
+      if (actions.length > 0) {
+        add(detailView, h('section', { class: 'issuepost-section issuepost-actions' },
+          h('h4', { class: 'issuepost-subtitle', text: t.actionsHeading }), actions));
+      }
+      add(detailView, msg);
+      if (okMessage) showMsg(msg, okMessage, 'ok');
+      detailMsgArea = msg;
+      const target = focusKey ? detailView.querySelector('[data-focus-key="' + focusKey + '"]') : null;
+      (target || heading).focus();
+    }
+
+    let detailMsgArea = null;
+    function detailMsg() {
+      return detailMsgArea;
+    }
+
+    /** 役割に応じた操作。operate = 状態と返事、approve = 承認、assign = 担当。 */
+    function actionSections(c) {
+      const can = roleActions(view.me && view.me.roles);
+      const vocab = view.vocab;
+      const person = view.me && typeof view.me.person === 'string' ? view.me.person : '';
+      const out = [];
+
+      async function patch(changes, focusKey) {
+        lockControls(d, true);
+        const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
+        lockControls(d, false);
+        if (current !== d) return;
+        if (!res.ok) {
+          showMsg(detailMsg(), [t.actionFailed, errorMessage(res, t)], 'error');
+          return;
+        }
+        await reloadDetail(c.number, t.changed, focusKey);
+      }
+
+      if (can.status && vocab && Array.isArray(vocab.statuses) && vocab.statuses.length > 0) {
+        const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, vocab.statuses.map(function (s) {
+          return h('option', { value: s.id, text: labelFor(vocab.statuses, s.id), selected: s.id === c.status });
+        }));
+        const apply = button(t.apply, { small: true, primary: true, disabled: true });
+        sel.addEventListener('change', function () { apply.disabled = sel.value === c.status; });
+        apply.addEventListener('click', function () { guard(patch({ status: sel.value }, 'status')); });
+        out.push(h('div', { class: 'issuepost-action' }, field(t.statusLabel, sel), apply));
+      }
+
+      if (can.approval && kindNeedsApproval(vocab, c.kind) && Array.isArray(vocab.approval_states) && vocab.approval_states.length > 0) {
+        const sel = h('select', { id: uid('approval'), class: 'issuepost-input', 'data-focus-key': 'approval' }, vocab.approval_states.map(function (s) {
+          return h('option', { value: s.id, text: labelFor(vocab.approval_states, s.id), selected: s.id === c.approval_state });
+        }));
+        const note = h('input', { id: uid('note'), class: 'issuepost-input', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off' });
+        const apply = button(t.apply, { small: true, primary: true, disabled: true });
+        sel.addEventListener('change', function () { apply.disabled = sel.value === c.approval_state; });
+        apply.addEventListener('click', function () {
+          const changes = { approval_state: sel.value };
+          if (note.value.trim() !== '') changes.note = note.value.trim();
+          guard(patch(changes, 'approval'));
+        });
+        out.push(h('div', { class: 'issuepost-action' }, field(t.approvalLabel, sel), field(t.approvalNote, note), apply));
+      }
+
+      if (can.assign) {
+        const input = h('input', { id: uid('assignee'), class: 'issuepost-input', type: 'text', maxlength: String(REF_MAX), autocomplete: 'off', value: c.assignee_ref || '', 'data-focus-key': 'assignee' });
+        const setBtn = button(t.assigneeSet, { small: true, primary: true });
+        setBtn.addEventListener('click', function () {
+          const v = input.value.trim();
+          if (!v) {
+            showMsg(detailMsg(), t.assigneeMissing, 'error');
+            input.focus();
+            return;
+          }
+          guard(patch({ assignee_ref: v }, 'assignee'));
+        });
+        const buttons = [setBtn];
+        if (person && c.assignee_ref !== person) {
+          buttons.push(button(t.assigneeMe, { small: true, onclick: function () { guard(patch({ assignee_ref: person }, 'assignee')); } }));
+        }
+        if (c.assignee_ref) {
+          buttons.push(button(t.assigneeClear, { small: true, onclick: function () { guard(patch({ assignee_ref: null }, 'assignee')); } }));
+        }
+        out.push(h('div', { class: 'issuepost-action' }, field(t.assigneeLabel, input), h('div', { class: 'issuepost-inline' }, buttons)));
+      }
+
+      if (can.reply) {
+        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', 'data-focus-key': 'reply' });
+        const sendReply = button(t.replySend, { small: true, primary: true });
+        sendReply.addEventListener('click', function () {
+          guard((async function () {
+            const v = text.value;
+            if (v.trim() === '') {
+              showMsg(detailMsg(), t.replyMissing, 'error');
+              text.focus();
+              return;
+            }
+            lockControls(d, true);
+            const res = await api('POST', casePath(c.number, 'replies'), { json: buildReplyBody(v) });
+            lockControls(d, false);
+            if (current !== d) return;
+            if (!res.ok) {
+              // 書いた返事は欄に残したまま
+              showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
+              return;
+            }
+            await reloadDetail(c.number, t.replied, 'reply');
+          })());
+        });
+        out.push(h('div', { class: 'issuepost-action' }, field(t.replyLabel, text), sendReply));
+      }
+      return out;
+    }
+
+    showMsg(listMsg, t.loading);
+    return Promise.all([
+      loadVocab().catch(function () { return null; }),
+      loadMe().catch(function () { return null; }),
+      loadUnread().catch(function () { return null; }),
+    ]).then(function (all) {
+      if (current !== d) return;
+      view.vocab = all[0];
+      view.me = all[1];
+      if (all[2] && Array.isArray(all[2].numbers)) view.unread = new Set(all[2].numbers);
+      filterMine.disabled = !(view.me && view.me.person);
+      return loadPage('');
+    });
+  }
+
+  function cssEscape(value) {
+    if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(value);
+    return String(value).replace(/["\\]/g, '\\$&');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 受け取りの設定
+  // ---------------------------------------------------------------------------
+  function openSettingsDialog() {
+    const d = createDialog(t.settingsTitle, 'settings');
+    if (!d) return Promise.resolve();
+    const content = h('div', { class: 'issuepost-settings' });
+    const msg = messageArea();
+    add(d.body, [content, msg]);
+    add(d.footer, button(t.close, { onclick: function () { closeDialog(); } }));
+
+    async function load(focusKey) {
+      showMsg(msg, t.loading);
+      const res = await api('GET', '/v1/people/me/notify');
+      if (current !== d) return;
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        content.textContent = '';
+        showMsg(msg, [t.settingsLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        msg.appendChild(button(t.retry, { small: true, onclick: function () { guard(load('')); } }));
+        return;
+      }
+      showMsg(msg, '');
+      render(res.data, focusKey);
+    }
+
+    async function put(body) {
+      lockControls(d, true);
+      const res = await api('PUT', '/v1/people/me/notify', { json: body });
+      lockControls(d, false);
+      if (current !== d) return null;
+      if (!res.ok || !res.data || typeof res.data !== 'object') {
+        const lines = [t.saveFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)];
+        if (res.code === 'endpoint_not_allowed' && res.message) lines.push(res.message);
+        showMsg(msg, lines, 'error');
+        return null;
+      }
+      return res.data;
+    }
+
+    function render(s, focusKey) {
+      content.textContent = '';
+      const checkId = uid('enabled');
+      const check = h('input', { id: checkId, type: 'checkbox', class: 'issuepost-check', checked: s.enabled !== false, 'data-focus-key': 'enabled' });
+      check.addEventListener('change', function () {
+        guard((async function () {
+          const want = check.checked;
+          const next = await put({ enabled: want });
+          if (!next) {
+            check.checked = !want;
+            return;
+          }
+          render(next, 'enabled');
+          showMsg(msg, t.saved, 'ok');
+        })());
+      });
+      add(content, [
+        h('div', { class: 'issuepost-check-row' }, check, h('label', { for: checkId, text: t.notifyEnabled })),
+        h('p', { class: 'issuepost-note', text: t.relayNote }),
+      ]);
+      if (s.relay && typeof s.relay === 'object' && s.relay.last_result) {
+        content.appendChild(h('p', { class: 'issuepost-note', text: fmt(t.relayLast, { result: deliveryLabel(s.relay.last_result, t), at: formatDateTime(s.relay.at) || t.none }) }));
+      }
+
+      const ep = s.endpoint && typeof s.endpoint === 'object' ? s.endpoint : null;
+      const sectionId = uid('endpoint');
+      const section = h('section', { class: 'issuepost-section', 'aria-labelledby': sectionId },
+        h('h3', { id: sectionId, class: 'issuepost-subtitle', text: t.endpointHeading }));
+      if (ep && ep.tail) {
+        section.appendChild(h('p', { class: 'issuepost-endpoint', text: fmt(t.endpointRegistered, { tail: ep.tail }) }));
+        if (ep.last_status) {
+          section.appendChild(h('p', { class: 'issuepost-note', text: fmt(t.endpointLast, { result: deliveryLabel(ep.last_status, t), at: formatDateTime(ep.last_tried_at) || t.none }) }));
+        }
+        const testBtn = button(t.endpointTest, { small: true });
+        testBtn.setAttribute('data-focus-key', 'test');
+        testBtn.addEventListener('click', function () { guard(sendTest()); });
+        const removeBtn = button(t.endpointRemove, { small: true });
+        removeBtn.setAttribute('data-focus-key', 'remove');
+        const confirmRow = h('div', { class: 'issuepost-confirm', hidden: true },
+          h('p', { text: t.endpointRemoveConfirm }),
+          h('div', { class: 'issuepost-inline' },
+            button(t.endpointRemove, { small: true, primary: true, onclick: function () { guard(removeEndpoint()); } }),
+            button(t.cancel, { small: true, onclick: function () { confirmRow.hidden = true; removeBtn.focus(); } })));
+        removeBtn.addEventListener('click', function () {
+          confirmRow.hidden = false;
+          confirmRow.querySelector('button').focus();
+        });
+        add(section, [h('div', { class: 'issuepost-inline' }, testBtn, removeBtn), confirmRow]);
+      } else {
+        section.appendChild(h('p', { class: 'issuepost-note', text: t.endpointNone }));
+      }
+
+      const urlInput = h('input', {
+        id: uid('endpoint-url'), class: 'issuepost-input', type: 'url', inputmode: 'url',
+        autocomplete: 'off', spellcheck: 'false', placeholder: 'https://', 'data-focus-key': 'url',
+      });
+      const saveBtn = button(t.endpointSave, { small: true, primary: true });
+      saveBtn.addEventListener('click', function () {
+        guard((async function () {
+          const v = urlInput.value.trim();
+          if (!v) {
+            showMsg(msg, t.endpointMissing, 'error');
+            urlInput.focus();
+            return;
+          }
+          if (!looksLikeHttpsUrl(v)) {
+            showMsg(msg, t.endpointNotHttps, 'error');
+            urlInput.focus();
+            return;
+          }
+          const next = await put({ endpoint_url: v });
+          if (!next) return; // 欄はそのまま。直して送り直せる
+          urlInput.value = '';
+          render(next, 'url');
+          showMsg(msg, t.endpointSaved, 'ok');
+        })());
+      });
+      add(section, h('div', { class: 'issuepost-action' }, field(t.endpointInput, urlInput), saveBtn));
+      content.appendChild(section);
+
+      const target = focusKey ? content.querySelector('[data-focus-key="' + focusKey + '"]') : null;
+      (target || check).focus();
+    }
+
+    async function sendTest() {
+      showMsg(msg, t.endpointTesting);
+      lockControls(d, true);
+      const res = await api('POST', '/v1/people/me/notify/test');
+      lockControls(d, false);
+      if (current !== d) return;
+      if (!res.ok || !res.data || typeof res.data.result !== 'string') {
+        showMsg(msg, [t.testFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        return;
+      }
+      const text = notifyTestMessage(res.data.result, t);
+      await load('test');
+      showMsg(msg, text, res.data.result === 'ok' ? 'ok' : 'error');
+    }
+
+    async function removeEndpoint() {
+      const next = await put({ clear_endpoint: true });
+      if (!next) return;
+      render(next, 'url');
+      showMsg(msg, t.endpointRemoved, 'ok');
+    }
+
+    return load('');
+  }
+
+  // ---------------------------------------------------------------------------
+  // 未読の数（窓を閉じたときと 60 秒ごとに読み直す）
+  // ---------------------------------------------------------------------------
+  const badges = [];
+  let pollTimer = 0;
+  let unreadInflight = null;
+
+  function applyUnread(data) {
+    const count = data ? data.unread : 0;
+    const text = unreadBadgeText(count);
+    badges.forEach(function (b) {
+      b.num.textContent = text;
+      b.sr.textContent = text ? fmt(t.badgeSr, { n: text }) : '';
+      b.badge.hidden = text === '';
+    });
+  }
+
+  function refreshBadges() {
+    if (badges.length === 0) return Promise.resolve();
+    if (unreadInflight) return unreadInflight;
+    unreadInflight = loadUnread().then(applyUnread, function () {
+      // 読めなかったときは前の表示のまま。次の読み直しで直る
+    }).then(function () {
+      unreadInflight = null;
+    });
+    return unreadInflight;
+  }
+
+  function onVisibility() {
+    if (!document.hidden) refreshBadges();
+  }
+
+  function ensurePolling() {
+    if (pollTimer) return;
+    pollTimer = setInterval(function () {
+      if (!document.hidden) refreshBadges();
+    }, POLL_MS);
+    document.addEventListener('visibilitychange', onVisibility);
+  }
+
+  function stopPollingIfIdle() {
+    if (badges.length > 0 || !pollTimer) return;
+    clearInterval(pollTimer);
+    pollTimer = 0;
+    document.removeEventListener('visibilitychange', onVisibility);
+  }
+
+  function mountBadge(el) {
+    if (!el || typeof el.appendChild !== 'function') return null;
+    const num = h('span', { class: 'issuepost-badge-num', 'aria-hidden': 'true' });
+    const sr = h('span', { class: 'issuepost-sr' });
+    const badge = h('span', { class: 'issuepost issuepost-badge', hidden: true }, num, sr);
+    el.appendChild(badge);
+    const entry = { badge: badge, num: num, sr: sr };
+    badges.push(entry);
+    ensurePolling();
+    refreshBadges();
+    return {
+      refresh: function () { return refreshBadges(); },
+      unmount: function () {
+        const i = badges.indexOf(entry);
+        if (i >= 0) badges.splice(i, 1);
+        if (badge.parentNode) badge.parentNode.removeChild(badge);
+        stopPollingIfIdle();
+      },
+    };
+  }
+
+  window.Issuepost = Object.freeze({
+    open: function (opts) { guard(openReport(opts)); },
+    openList: function () { guard(openListDialog()); },
+    openSettings: function () { guard(openSettingsDialog()); },
+    mountBadge: mountBadge,
+  });
+})();

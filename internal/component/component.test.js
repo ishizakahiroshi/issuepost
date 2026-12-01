@@ -1,0 +1,428 @@
+// 部品の純粋な関数のテスト。依存なし: node --test internal/component/component.test.js
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const c = require('./assets/component.js');
+
+const t = c.I18N.ja;
+const MB = 1024 * 1024;
+
+function file(type, size, name) {
+  return { type: type, size: size, name: name || 'image.png' };
+}
+
+test('module.exports で純粋な関数が取れ、ブラウザの部分は走らない', () => {
+  assert.equal(typeof c.checkImages, 'function');
+  assert.equal(typeof globalThis.Issuepost, 'undefined');
+});
+
+test('normalizeBase は前後の空白と末尾の / を落とす', () => {
+  assert.equal(c.normalizeBase('/kaizen/'), '/kaizen');
+  assert.equal(c.normalizeBase(' /kaizen// '), '/kaizen');
+  assert.equal(c.normalizeBase('https://app-one.example.com/kaizen/'), 'https://app-one.example.com/kaizen');
+  assert.equal(c.normalizeBase(''), '');
+  assert.equal(c.normalizeBase('/'), '');
+  assert.equal(c.normalizeBase(null), '');
+  assert.equal(c.normalizeBase(undefined), '');
+});
+
+test('baseFromSrc は src の /v1/component.js より前を取る', () => {
+  assert.equal(c.baseFromSrc('/kaizen/v1/component.js'), '/kaizen');
+  assert.equal(c.baseFromSrc('/kaizen/v1/component.js?v=3'), '/kaizen');
+  assert.equal(c.baseFromSrc('/v1/component.js'), '');
+  assert.equal(c.baseFromSrc('/static/other.js'), '');
+  assert.equal(c.baseFromSrc(null), '');
+});
+
+test('apiUrl は base とパスと問い合わせ文字列を組む', () => {
+  assert.equal(c.apiUrl('/kaizen', '/v1/vocab', { lang: 'ja' }), '/kaizen/v1/vocab?lang=ja');
+  assert.equal(c.apiUrl('/kaizen/', '/v1/cases', { screen_id: 'monthly sheet', open: 1 }), '/kaizen/v1/cases?screen_id=monthly%20sheet&open=1');
+  assert.equal(c.apiUrl('', '/v1/people/me'), '/v1/people/me');
+  assert.equal(c.apiUrl('/kaizen', 'v1/people/me'), '/kaizen/v1/people/me');
+  // 空の値は付けない（台帳は知らない問い合わせ文字列を拒否するので、余計なものを送らない）
+  assert.equal(c.apiUrl('/kaizen', '/v1/cases', { cursor: '', limit: null, x: undefined }), '/kaizen/v1/cases');
+  assert.equal(c.apiUrl('/kaizen', '/v1/cases', { screen_id: 'a&b=c' }), '/kaizen/v1/cases?screen_id=a%26b%3Dc');
+});
+
+test('casePath は番号を 1 つの区切りとして符号化する', () => {
+  assert.equal(c.casePath('app_one-12'), '/v1/cases/app_one-12');
+  assert.equal(c.casePath('app_one-12', 'reads'), '/v1/cases/app_one-12/reads');
+  assert.equal(c.casePath('app_one-12', 'attachments'), '/v1/cases/app_one-12/attachments');
+  assert.equal(c.casePath('a/../b', 'people'), '/v1/cases/a%2F..%2Fb/people');
+  assert.equal(c.apiUrl('/kaizen', c.casePath('app_one-12', 'people')), '/kaizen/v1/cases/app_one-12/people');
+});
+
+test('requestHeaders は身元の見出しを付けない', () => {
+  for (const kind of ['json', 'multipart', 'none']) {
+    const headers = c.requestHeaders(kind);
+    for (const name of Object.keys(headers)) {
+      assert.ok(!/^x-issuepost-/i.test(name), name);
+      assert.ok(!/^(authorization|cookie)$/i.test(name), name);
+    }
+    assert.equal(headers.Accept, 'application/json');
+  }
+  assert.equal(c.requestHeaders('json')['Content-Type'], 'application/json');
+  // multipart の境界はブラウザが付けるので、Content-Type を書かない
+  assert.equal(c.requestHeaders('multipart')['Content-Type'], undefined);
+  assert.equal(c.requestHeaders('none')['Content-Type'], undefined);
+});
+
+test('requestHeaders はどの要求にも X-Requested-With: issuepost を付ける', () => {
+  for (const kind of ['json', 'multipart', 'none']) {
+    assert.equal(c.requestHeaders(kind)['X-Requested-With'], 'issuepost', kind);
+  }
+  assert.deepEqual(c.requestHeaders('json'), {
+    Accept: 'application/json',
+    'X-Requested-With': 'issuepost',
+    'Content-Type': 'application/json',
+  });
+  assert.deepEqual(c.requestHeaders('none'), { Accept: 'application/json', 'X-Requested-With': 'issuepost' });
+  assert.deepEqual(c.requestHeaders('multipart'), { Accept: 'application/json', 'X-Requested-With': 'issuepost' });
+});
+
+test('requestKind は GET 以外を JSON にし、multipart は添付の口だけに許す', () => {
+  // GET・HEAD は本文も Content-Type も無い
+  assert.equal(c.requestKind('GET', '/v1/cases', false), 'none');
+  assert.equal(c.requestKind('get', '/v1/vocab', false), 'none');
+  assert.equal(c.requestKind('HEAD', '/v1/cases', false), 'none');
+  // 本文の無い書き込み（reads・notify/test）も Content-Type: application/json にする
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'reads'), false), 'json');
+  assert.equal(c.requestKind('POST', '/v1/people/me/notify/test', false), 'json');
+  assert.equal(c.requestKind('POST', '/v1/cases', false), 'json');
+  assert.equal(c.requestKind('PATCH', c.casePath('app_one-12'), false), 'json');
+  assert.equal(c.requestKind('PUT', '/v1/people/me/notify', false), 'json');
+  // multipart は POST /v1/cases/{number}/attachments だけ
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'attachments'), true), 'multipart');
+  assert.equal(c.requestKind('POST', '/v1/cases', true), 'invalid');
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'replies'), true), 'invalid');
+  assert.equal(c.requestKind('PUT', c.casePath('app_one-12', 'attachments'), true), 'invalid');
+  assert.equal(c.requestKind('POST', '/v1/cases/a/b/attachments', true), 'invalid');
+  // 添付の口でも FormData でなければ JSON の扱い（部品は使わない）
+  assert.equal(c.requestKind('POST', c.casePath('app_one-12', 'attachments'), false), 'json');
+});
+
+test('buildCasePayload は reporter_ref と tenant_ref を書かない', () => {
+  const p = c.buildCasePayload(
+    { kind: 'bug', title: '  保存できない  ', body: '押すと先頭に戻る' },
+    { screenId: 'monthly-sheet', featureId: 'save', environment: 'staging', version: '1.4.0', url: 'https://app-one.example.com/sheets' });
+  assert.deepEqual(p, {
+    origin: 'human',
+    kind: 'bug',
+    title: '保存できない',
+    body: '押すと先頭に戻る',
+    place: {
+      screen_id: 'monthly-sheet',
+      feature_id: 'save',
+      environment: 'staging',
+      version: '1.4.0',
+      url: 'https://app-one.example.com/sheets',
+    },
+  });
+  assert.ok(!('reporter_ref' in p));
+  assert.ok(!('tenant_ref' in p));
+});
+
+test('buildCasePayload は空の欄を送らず、くわしくが空なら件名を本文にする', () => {
+  const p = c.buildCasePayload({ kind: 'request', title: '並び順を変えたい', body: '   ' }, { screenId: '', featureId: '' });
+  assert.equal(p.body, '並び順を変えたい');
+  assert.equal(p.place, undefined);
+  const q = c.buildCasePayload({ kind: 'note', title: 'x', body: 'y' }, { screenId: 's', url: 'https://app-one.example.com/' + 'a'.repeat(1100) });
+  assert.deepEqual(q.place, { screen_id: 's' });
+});
+
+// 部品が送る本文に、人を表す欄が 1 つも無いこと（取り決め 1。台帳は X-Issuepost-Person を使う）
+const PERSON_FIELDS = ['actor_ref', 'author_ref', 'reporter_ref', 'tenant_ref'];
+function assertNoPersonFields(body, label) {
+  const json = JSON.stringify(body);
+  for (const key of PERSON_FIELDS) {
+    assert.ok(!json.includes('"' + key + '"'), label + ' に ' + key + ' がある: ' + json);
+  }
+}
+
+test('どの本文にも actor_ref・author_ref・reporter_ref・tenant_ref が入らない', () => {
+  assertNoPersonFields(c.buildCasePayload(
+    { kind: 'bug', title: 'x', body: 'y', reporter_ref: 'u-1001', tenant_ref: 'tenant_a' },
+    { screenId: 's', reporter_ref: 'u-1001' }), 'POST /v1/cases');
+  // 呼ぶ側が人の欄を混ぜて渡しても、PATCH の本文には写らない
+  const patches = [
+    { status: 'done' },
+    { approval_state: 'approved', note: '理由' },
+    { assignee_ref: 'u-1002' },
+    { assignee_ref: null },
+    { status: 'done', actor_ref: 'u-1001', author_ref: 'u-1001', reporter_ref: 'u-1001', tenant_ref: 'tenant_a' },
+  ];
+  for (const ch of patches) assertNoPersonFields(c.buildPatchBody(ch), 'PATCH ' + JSON.stringify(ch));
+  assertNoPersonFields(c.buildReplyBody('返事です'), 'POST replies');
+  assertNoPersonFields(c.buildPeopleBody(), 'POST people');
+});
+
+test('buildPatchBody は決まった欄だけを写す', () => {
+  assert.deepEqual(c.buildPatchBody({ status: 'done', actor_ref: 'u-1001' }), { status: 'done' });
+  assert.deepEqual(c.buildPatchBody({ approval_state: 'rejected', note: '重複' }), { approval_state: 'rejected', note: '重複' });
+  // 担当は変える値そのもの。null は「担当を外す」
+  assert.deepEqual(c.buildPatchBody({ assignee_ref: 'u-1002' }), { assignee_ref: 'u-1002' });
+  assert.deepEqual(c.buildPatchBody({ assignee_ref: null }), { assignee_ref: null });
+  assert.deepEqual(c.buildPatchBody({ status: null, hold_until: '2026-12-31' }), {});
+  assert.deepEqual(c.buildPatchBody(null), {});
+  assert.deepEqual(c.buildReplyBody('ありがとうございます'), { body: 'ありがとうございます' });
+  assert.deepEqual(c.buildReplyBody(undefined), { body: '' });
+  assert.deepEqual(c.buildPeopleBody(), {});
+});
+
+test('checkImages は png・jpeg・webp を 1 枚 10MB・5 枚まで受ける', () => {
+  const ok = c.checkImages([file('image/png', 10), file('image/jpeg', 20), file('image/webp', 30)], 0);
+  assert.equal(ok.accepted.length, 3);
+  assert.equal(ok.rejected.length, 0);
+
+  const exact = c.checkImages([file('image/png', 10 * MB)], 0);
+  assert.equal(exact.accepted.length, 1);
+
+  const bad = c.checkImages([
+    file('image/gif', 10),
+    file('application/pdf', 10),
+    file('image/png', 0),
+    file('image/png', 10 * MB + 1),
+    file('IMAGE/PNG', 5),
+  ], 0);
+  assert.deepEqual(bad.rejected.map((r) => r.reason), ['type', 'type', 'empty', 'size']);
+  assert.equal(bad.accepted.length, 1); // 大文字の種類名も受ける
+
+  const many = c.checkImages([file('image/png', 1), file('image/png', 2), file('image/png', 3)], 4);
+  assert.equal(many.accepted.length, 1);
+  assert.deepEqual(many.rejected.map((r) => r.reason), ['count', 'count']);
+
+  assert.deepEqual(c.checkImages(null, 0), { accepted: [], rejected: [] });
+});
+
+test('limitsFrom は語彙に上限があれば使い、無ければ既定', () => {
+  assert.equal(c.limitsFrom(null).maxFiles, 5);
+  assert.equal(c.limitsFrom(null).maxFileBytes, 10 * MB);
+  const lim = c.limitsFrom({ attachments: { max_files: 3, max_file_bytes: 2 * MB } });
+  assert.equal(lim.maxFiles, 3);
+  assert.equal(lim.maxFileBytes, 2 * MB);
+  assert.equal(c.limitsFrom({ attachments: { max_files: 0, max_file_bytes: 'x' } }).maxFiles, 5);
+  const small = c.checkImages([file('image/png', 3 * MB)], 0, lim);
+  assert.deepEqual(small.rejected.map((r) => r.reason), ['size']);
+});
+
+test('imageRejectMessage は理由ごとに 1 文', () => {
+  const msg = c.imageRejectMessage([{ reason: 'type' }, { reason: 'type' }, { reason: 'count' }], null, t);
+  assert.match(msg, /2 件は png・jpeg・webp ではない/);
+  assert.match(msg, /1 件は 5 枚を超える/);
+  assert.equal(c.imageRejectMessage([], null, t), '');
+  assert.match(c.imageRejectMessage([{ reason: 'size' }], null, t), /10MB/);
+});
+
+test('truncateTitle は文字で数え、超えたら … で切る', () => {
+  assert.equal(c.truncateTitle('保存できない', 10), '保存できない');
+  assert.equal(c.truncateTitle('あいうえおかきくけこ', 5), 'あいうえ…');
+  assert.equal(Array.from(c.truncateTitle('あいうえおかきくけこ', 5)).length, 5);
+  // サロゲートペアを途中で割らない
+  const emoji = '😀😀😀😀😀😀';
+  assert.equal(c.truncateTitle(emoji, 4), '😀😀😀…');
+  assert.equal(c.truncateTitle('a\n  b', 10), 'a b');
+  assert.equal(c.truncateTitle(null, 10), '');
+  assert.equal(c.truncateTitle(undefined, 10), '');
+  assert.equal(c.truncateTitle('x'.repeat(100)).length, 60);
+});
+
+test('unreadBadgeText は 0 と読めない値を空にし、100 以上を 99+ にする', () => {
+  assert.equal(c.unreadBadgeText(0), '');
+  assert.equal(c.unreadBadgeText(-1), '');
+  assert.equal(c.unreadBadgeText(NaN), '');
+  assert.equal(c.unreadBadgeText(undefined), '');
+  assert.equal(c.unreadBadgeText(null), '');
+  assert.equal(c.unreadBadgeText(''), '');
+  assert.equal(c.unreadBadgeText('abc'), '');
+  assert.equal(c.unreadBadgeText(1), '1');
+  assert.equal(c.unreadBadgeText(2.7), '2');
+  assert.equal(c.unreadBadgeText('3'), '3');
+  assert.equal(c.unreadBadgeText(99), '99');
+  assert.equal(c.unreadBadgeText(100), '99+');
+});
+
+test('errorMessage は部品の側の失敗・台帳の語・HTTP の状態の順に選ぶ', () => {
+  const m = t.errors;
+  assert.equal(c.errorMessage({ code: 'network', status: 0 }, t), m.network);
+  assert.equal(c.errorMessage({ code: 'timeout', status: 0 }, t), m.timeout);
+  assert.equal(c.errorMessage({ code: 'redirected', status: 0 }, t), m.redirected);
+  assert.equal(c.errorMessage({ code: 'bad_response', status: 200 }, t), m.bad_response);
+  assert.equal(c.errorMessage({ code: 'ledger_unavailable', status: 503 }, t), m.ledger_unavailable);
+  assert.equal(c.errorMessage({ code: 'title_too_long', status: 400 }, t), m.title_too_long);
+  assert.equal(c.errorMessage({ code: 'endpoint_not_allowed', status: 422 }, t), m.endpoint_not_allowed);
+  assert.equal(c.errorMessage({ code: 'file_too_large', status: 413 }, t), m.file_too_large);
+  // 知らない語は状態の数字で選ぶ
+  assert.equal(c.errorMessage({ code: 'something_new', status: 403 }, t), m.status403);
+  assert.equal(c.errorMessage({ code: '', status: 400 }, t), m.invalid_request);
+  assert.equal(c.errorMessage({ status: 401 }, t), m.status401);
+  assert.equal(c.errorMessage({ status: 502 }, t), m.status5xx);
+  assert.match(c.errorMessage({ status: 418 }, t), /418/);
+  assert.match(c.errorMessage(null, t), /\?/);
+  // 部品の中の鍵の名前を、台帳の語として受けない
+  assert.equal(c.errorMessage({ code: 'generic', status: 404 }, t), m.status404);
+  assert.equal(c.errorMessage({ code: '__proto__', status: 409 }, t), c.fmt(m.generic, { status: 409 }));
+});
+
+test('attachmentResultMessage は画像が送れなかった枚数を番号と一緒に出す', () => {
+  assert.equal(c.attachmentResultMessage('app_one-12', 0, t), '受け付けました。番号は app_one-12 です。');
+  assert.equal(c.attachmentResultMessage('app_one-12', 2, t), '番号 app_one-12 は受け付けました。画像 2 枚は送れませんでした。');
+});
+
+test('pasteDecision は文字の欄への文字の貼り付けを邪魔しない', () => {
+  assert.deepEqual(c.pasteDecision({ imageCount: 0, hasText: true, targetEditable: true }), { attach: false, preventDefault: false });
+  assert.deepEqual(c.pasteDecision({ imageCount: 1, hasText: true, targetEditable: true }), { attach: false, preventDefault: false });
+  assert.deepEqual(c.pasteDecision({ imageCount: 1, hasText: false, targetEditable: true }), { attach: true, preventDefault: true });
+  assert.deepEqual(c.pasteDecision({ imageCount: 2, hasText: true, targetEditable: false }), { attach: true, preventDefault: true });
+  assert.deepEqual(c.pasteDecision(null), { attach: false, preventDefault: false });
+});
+
+test('clipboardImages と clipboardHasText は貼り付けたものを読む', () => {
+  const png = file('image/png', 5);
+  const data = {
+    types: ['Files', 'text/html'],
+    items: [
+      { kind: 'string', type: 'text/html', getAsFile: () => null },
+      { kind: 'file', type: 'image/png', getAsFile: () => png },
+    ],
+    files: [png],
+  };
+  assert.deepEqual(c.clipboardImages(data), [png]);
+  assert.equal(c.clipboardHasText(data), false);
+  assert.equal(c.clipboardHasText({ types: ['text/plain', 'Files'] }), true);
+  // items が無いブラウザは files を見る
+  assert.deepEqual(c.clipboardImages({ files: [png, file('text/plain', 3)] }), [png]);
+  assert.deepEqual(c.clipboardImages(null), []);
+});
+
+test('isEditableTarget は文字を打てる欄だけ', () => {
+  assert.equal(c.isEditableTarget({ tagName: 'TEXTAREA' }), true);
+  assert.equal(c.isEditableTarget({ tagName: 'INPUT', type: 'text' }), true);
+  assert.equal(c.isEditableTarget({ tagName: 'INPUT', type: 'url' }), true);
+  assert.equal(c.isEditableTarget({ tagName: 'INPUT', type: 'checkbox' }), false);
+  assert.equal(c.isEditableTarget({ tagName: 'INPUT', type: 'text', readOnly: true }), false);
+  assert.equal(c.isEditableTarget({ tagName: 'BUTTON' }), false);
+  assert.equal(c.isEditableTarget({ tagName: 'DIV', isContentEditable: true }), true);
+  assert.equal(c.isEditableTarget(null), false);
+});
+
+test('roleActions は operate・approve・assign から操作を決める', () => {
+  assert.deepEqual(c.roleActions(['operate']), { status: true, reply: true, approval: false, assign: false });
+  assert.deepEqual(c.roleActions(['approve', 'assign']), { status: false, reply: false, approval: true, assign: true });
+  assert.deepEqual(c.roleActions([]), { status: false, reply: false, approval: false, assign: false });
+  assert.deepEqual(c.roleActions(null), { status: false, reply: false, approval: false, assign: false });
+  assert.deepEqual(c.roleActions('operate'), { status: false, reply: false, approval: false, assign: false });
+});
+
+test('labelFor・waitingLabel・kindNeedsApproval は語彙を引き、無ければ識別子を出す', () => {
+  const vocab = {
+    kinds: [{ id: 'bug', label: '不具合', requires_approval: false }, { id: 'request', label: '要望', requires_approval: true }],
+    statuses: [
+      { id: 'new', label: '受け付けた', open: true, terminal: false, waiting: 'us' },
+      { id: 'investigated', label: '調べた', open: true, terminal: false, waiting: 'them', waiting_label: '報告した人' },
+      { id: 'done', label: '直した', open: false, terminal: true },
+    ],
+  };
+  assert.equal(c.labelFor(vocab.statuses, 'new'), '受け付けた');
+  assert.equal(c.labelFor(vocab.statuses, 'zzz'), 'zzz');
+  assert.equal(c.labelFor(null, 'new'), 'new');
+  assert.equal(c.labelFor(vocab.statuses, null), '');
+  assert.equal(c.waitingLabel(vocab, 'new', t), t.waiting.us);
+  assert.equal(c.waitingLabel(vocab, 'investigated', t), '報告した人');
+  assert.equal(c.waitingLabel(vocab, 'done', t), t.none);
+  assert.equal(c.waitingLabel(null, 'new', t), t.none);
+  assert.equal(c.kindNeedsApproval(vocab, 'request'), true);
+  assert.equal(c.kindNeedsApproval(vocab, 'bug'), false);
+  assert.equal(c.kindNeedsApproval(null, 'request'), false);
+});
+
+test('notifyTestMessage と deliveryLabel は結果の語を言葉にする', () => {
+  assert.equal(c.notifyTestMessage('ok', t), t.testResults.ok);
+  assert.equal(c.notifyTestMessage('not_allowed', t), t.testResults.not_allowed);
+  assert.match(c.notifyTestMessage('weird', t), /weird/);
+  assert.match(c.notifyTestMessage('unknown', t), /unknown/);
+  assert.equal(c.deliveryLabel('no_route', t), t.deliveryStatus.no_route);
+  assert.equal(c.deliveryLabel('other', t), 'other');
+});
+
+test('isMine・looksLikeHttpsUrl・formatDateTime・formatBytes', () => {
+  assert.equal(c.isMine({ reporter_ref: 'u-1001' }, 'u-1001'), true);
+  assert.equal(c.isMine({ reporter_ref: 'u-1002' }, 'u-1001'), false);
+  assert.equal(c.isMine({ reporter_ref: '' }, ''), false);
+  assert.equal(c.looksLikeHttpsUrl('https://chat.example.com/api/webhook/room'), true);
+  assert.equal(c.looksLikeHttpsUrl(' https://chat.example.com/x '), true);
+  assert.equal(c.looksLikeHttpsUrl('http://chat.example.com/x'), false);
+  assert.equal(c.looksLikeHttpsUrl('https:// space'), false);
+  assert.equal(c.looksLikeHttpsUrl(''), false);
+  assert.match(c.formatDateTime('2026-12-02T01:23:45Z'), /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+  assert.equal(c.formatDateTime('not a date'), '');
+  assert.equal(c.formatDateTime(null), '');
+  assert.equal(c.formatBytes(512), '512 B');
+  assert.equal(c.formatBytes(2048), '2 KB');
+  assert.equal(c.formatBytes(1.5 * MB), '1.5 MB');
+  assert.equal(c.formatBytes(-1), '');
+});
+
+test('draftKey は画面 ID ごとに書きかけを分ける', () => {
+  assert.notEqual(c.draftKey('monthly-sheet'), c.draftKey('settings'));
+  assert.equal(c.draftKey('monthly-sheet'), c.draftKey('monthly-sheet'));
+  // 画面 ID の無い窓どうしは 1 つを分け合う
+  assert.equal(c.draftKey(''), c.draftKey(undefined));
+  assert.equal(c.draftKey(null), c.draftKey(''));
+  assert.notEqual(c.draftKey(''), c.draftKey('monthly-sheet'));
+});
+
+test('isDraftEmpty は書いた文・機能・画像のどれも無いときだけ空', () => {
+  assert.equal(c.isDraftEmpty(null), true);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '  ', feature: '', files: [] }), true);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '保存できない', body: '', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '押すと戻る', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '', feature: 'save', files: [] }), false);
+  assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '', files: [file('image/png', 5)] }), false);
+});
+
+test('draftActionOnClose は受け付けられたときと「やめる」だけ書きかけを捨てる', () => {
+  assert.equal(c.draftActionOnClose('cancel', false), 'discard');
+  assert.equal(c.draftActionOnClose(undefined, true), 'discard');
+  assert.equal(c.draftActionOnClose('cancel', true), 'discard');
+  // ×・Escape・別の窓を開いた・送れなかったあとに閉じた
+  assert.equal(c.draftActionOnClose(undefined, false), 'keep');
+  assert.equal(c.draftActionOnClose('escape', false), 'keep');
+  assert.equal(c.draftActionOnClose('', false), 'keep');
+});
+
+test('restorableChoice は今の選択肢にある値だけを戻す', () => {
+  assert.equal(c.restorableChoice('request', ['bug', 'request']), 'request');
+  assert.equal(c.restorableChoice('gone', ['bug', 'request']), '');
+  assert.equal(c.restorableChoice('', ['bug']), '');
+  assert.equal(c.restorableChoice(undefined, ['bug']), '');
+  assert.equal(c.restorableChoice('bug', null), '');
+});
+
+test('notifyFailedText は notify_failed が 1 以上のときだけ 1 行を返す', () => {
+  assert.equal(c.notifyFailedText({ notify_failed: 2 }, t), 'この案件の知らせを送れなかったことがあります（2 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: 1 }, t), 'この案件の知らせを送れなかったことがあります（1 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: '3' }, t), 'この案件の知らせを送れなかったことがあります（3 件）');
+  assert.equal(c.notifyFailedText({ notify_failed: 0 }, t), '');
+  assert.equal(c.notifyFailedText({}, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: null }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: -1 }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: true }, t), '');
+  assert.equal(c.notifyFailedText({ notify_failed: 'x' }, t), '');
+  assert.equal(c.notifyFailedText(null, t), '');
+});
+
+test('fmt は知らない名前を残す', () => {
+  assert.equal(c.fmt('{a}-{b}', { a: 1 }), '1-{b}');
+});
+
+test('I18N.ja の文言はすべて空でない文字列', () => {
+  const walk = (obj, path) => {
+    for (const key of Object.keys(obj)) {
+      const v = obj[key];
+      if (v && typeof v === 'object') walk(v, path + key + '.');
+      else assert.ok(typeof v === 'string' && v.length > 0, path + key);
+    }
+  };
+  walk(t, '');
+});

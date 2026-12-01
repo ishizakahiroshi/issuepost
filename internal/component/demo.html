@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>issuepost 部品の見本（合成データ）</title>
+<!--
+  部品の見本。ファイルを直接開いても（file://）、手元の静的なサーバーからでも動く。
+  window.fetch をページの中の作り物の台帳に差し替えているので、どこへも通信しない。
+  データはすべて合成（app_one・tenant_a・u-1001・example.com）。
+  アプリに載せるときの 2 行は、下の link と script と同じ形（場所だけ <base>/v1/... になる）。
+-->
+<link rel="stylesheet" href="assets/component.css">
+<style>
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #1f2328; background: #eef1f5; }
+  .demo-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: #24292f; color: #fff; }
+  .demo-header h1 { margin: 0 auto 0 0; font-size: 16px; }
+  .demo-header button { font: inherit; padding: 6px 12px; border: 1px solid #57606a; border-radius: 6px; background: #32383f; color: #fff; cursor: pointer; }
+  .demo-header button:focus-visible { outline: 3px solid #8cb4ff; outline-offset: 2px; }
+  main { max-width: 860px; margin: 0 auto; padding: 16px; }
+  .demo-card { margin: 0 0 16px; padding: 12px 16px; background: #fff; border: 1px solid #d0d7de; border-radius: 8px; }
+  .demo-card h2 { margin: 0 0 8px; font-size: 15px; }
+  .demo-card label { display: inline-flex; align-items: center; gap: 6px; margin: 0 16px 6px 0; }
+  .demo-card p { margin: 0 0 8px; font-size: 14px; }
+  .demo-sheet { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; font-size: 13px; }
+  .demo-sheet span { padding: 6px; background: #f6f8fa; border: 1px solid #e1e4e8; }
+  #demo-log { max-height: 220px; margin: 0; padding: 8px; overflow: auto; background: #f6f8fa; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+
+<script>
+// ---------------------------------------------------------------------------
+// 作り物の台帳。中継の口を通ったあとの台帳と同じ形で答える（取り決め 2）。
+// 中継の口が付ける「見ている人」は ME（u-1001 / tenant_a）として扱う。
+// ---------------------------------------------------------------------------
+(function () {
+  'use strict';
+  var BASE = '/kaizen';
+  var ME = { person: 'u-1001', tenant: 'tenant_a' };
+  var demo = window.issuepostDemo = { roles: ['operate', 'approve', 'assign'], ledgerDown: false, imagesFail: false, log: null };
+
+  // 語彙。statuses の waiting は取り決め 2 の形に無い足し（部品は在れば「誰待ち」に使う）
+  var vocab = {
+    lang: 'ja',
+    kinds: [
+      { id: 'bug', label: '不具合', requires_approval: false },
+      { id: 'request', label: '要望', requires_approval: true },
+      { id: 'question', label: '質問', requires_approval: false },
+      { id: 'note', label: 'メモ', requires_approval: false }
+    ],
+    statuses: [
+      { id: 'new', label: '未対応', open: true, terminal: false, waiting: 'us' },
+      { id: 'investigated', label: '調査完了', open: true, terminal: false, waiting: 'them' },
+      { id: 'in_progress', label: '対応中', open: true, terminal: false, waiting: 'us' },
+      { id: 'done', label: '完成', open: false, terminal: true, waiting: 'none' },
+      { id: 'wont_do', label: '対応しない', open: false, terminal: true, waiting: 'none' }
+    ],
+    approval_states: [
+      { id: 'not_required', label: '承認不要' },
+      { id: 'pending', label: '承認待ち' },
+      { id: 'approved', label: '承認済み' },
+      { id: 'rejected', label: '却下' },
+      { id: 'on_hold', label: '保留' }
+    ]
+  };
+
+  var now = Date.now();
+  function ago(hours) { return new Date(now - hours * 3600 * 1000).toISOString(); }
+  var seq = 15;
+  var attachSeq = 1;
+  var replySeq = 1;
+  var cases = [
+    { number: 'app_one-15', kind: 'bug', status: 'investigated', approval_state: 'not_required', title: '書き出したファイルの日付が 1 日ずれる',
+      body: '月の最後の日に書き出すと、ファイルの中の日付が翌月 1 日になる。', reporter_ref: 'u-1001', assignee_ref: 'u-3001',
+      place: { screen_id: 'monthly-sheet', feature_id: 'export', environment: 'staging', version: '1.4.0' }, created_at: ago(30), people: ['u-2002'],
+      replies: [{ id: '1', body: '再現しました。月末の扱いを直します。確認のため、使っている画面の版を教えてください。', author_ref: 'u-3001', replied_at: ago(2) }],
+      attachments: [] },
+    { number: 'app_one-14', kind: 'question', status: 'done', approval_state: 'not_required', title: '集計の対象に休日は入りますか',
+      body: '月の集計に休日の分が入るのかを知りたい。', reporter_ref: 'u-1001', assignee_ref: '',
+      place: { screen_id: 'settings', environment: 'staging', version: '1.4.0' }, created_at: ago(80), people: [],
+      replies: [{ id: '2', body: '入りません。設定の「集計の対象」で変えられます。', author_ref: 'u-3001', replied_at: ago(60) }], attachments: [] },
+    { number: 'app_one-13', kind: 'request', status: 'new', approval_state: 'pending', title: '一覧を名前順にも並べたい',
+      body: 'いまは登録順だけ。名前順に切り替えたい。', reporter_ref: 'u-2002', assignee_ref: '',
+      place: { screen_id: 'monthly-sheet', environment: 'staging', version: '1.4.0' }, created_at: ago(50), people: [], replies: [], attachments: [] },
+    { number: 'app_one-12', kind: 'bug', status: 'in_progress', approval_state: 'not_required', title: '保存を押すと先頭に戻り、何も保存されない',
+      body: '月次シートで保存を押すと、ページの先頭に戻る。\n入力した値は消えている。', reporter_ref: 'u-1001', assignee_ref: 'u-3001',
+      place: { screen_id: 'monthly-sheet', feature_id: 'save', environment: 'staging', version: '1.3.9' }, created_at: ago(120), people: ['u-2002', 'u-4004'], notify_failed: 1,
+      replies: [{ id: '3', body: '原因が分かりました。次の版で直します。', author_ref: 'u-3001', replied_at: ago(5) }],
+      attachments: [{ id: '1', filename: 'screen-before-save.png', mime: 'image/png', size_bytes: 248311 }] },
+    { number: 'app_one-11', kind: 'note', status: 'wont_do', approval_state: 'not_required', title: '色を少し明るくしたい',
+      body: '見出しの色がやや暗い。', reporter_ref: 'u-4004', assignee_ref: '',
+      place: { screen_id: 'settings', environment: 'staging', version: '1.3.9' }, created_at: ago(200), people: [], replies: [], attachments: [] }
+  ];
+  var unread = { 'app_one-15': true, 'app_one-12': true };
+  var notify = { enabled: true, endpoint: null, relay: { last_result: 'no_route', at: ago(5) } };
+
+  function find(number) {
+    for (var i = 0; i < cases.length; i++) if (cases[i].number === number) return cases[i];
+    return null;
+  }
+  function isOpen(status) {
+    for (var i = 0; i < vocab.statuses.length; i++) if (vocab.statuses[i].id === status) return vocab.statuses[i].open;
+    return false;
+  }
+  function item(c, full) {
+    var out = {
+      number: c.number, source: 'app_one', tenant_ref: ME.tenant, origin: 'human', kind: c.kind, status: c.status,
+      approval_state: c.approval_state, title: c.title, reporter_ref: c.reporter_ref, place: c.place,
+      created_at: c.created_at, updated_at: c.created_at, people: c.people.length
+    };
+    if (c.assignee_ref) out.assignee_ref = c.assignee_ref;
+    if (full) {
+      out.body = c.body;
+      // replies と attachments は取り決め 2 の形に無い足し（部品は在れば詳細に出す）
+      out.replies = c.replies;
+      out.attachments = c.attachments;
+      out.notify_failed = c.notify_failed || 0;
+    }
+    return out;
+  }
+  function json(status, data) {
+    if (status === 204) return new Response(null, { status: 204 });
+    return new Response(JSON.stringify(data), { status: status, headers: { 'Content-Type': 'application/json' } });
+  }
+  function fail(status, code, message) {
+    var body = { error: code };
+    if (message) body.message = message;
+    return json(status, body);
+  }
+  function unknownKeys(obj, allowed) {
+    return Object.keys(obj || {}).filter(function (k) { return allowed.indexOf(k) < 0; });
+  }
+  function hasRole(r) { return demo.roles.indexOf(r) >= 0; }
+  function unreadView() {
+    var numbers = Object.keys(unread).filter(function (n) { return unread[n]; });
+    return { unread: numbers.length, numbers: numbers };
+  }
+  function notifyView() {
+    return { enabled: notify.enabled, endpoint: notify.endpoint, relay: notify.relay };
+  }
+
+  function log(line) {
+    var el = demo.log;
+    if (!el) return;
+    el.textContent += line + '\n';
+    el.scrollTop = el.scrollHeight;
+  }
+
+  function describeBody(body) {
+    if (body === undefined || body === null) return '';
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      var f = body.get('file');
+      return 'multipart file=' + (f ? f.name + ' (' + f.size + ' B, ' + f.type + ')' : '(なし)');
+    }
+    return String(body);
+  }
+
+  function route(method, path, query, body) {
+    if (demo.ledgerDown) return fail(503, 'ledger_unavailable');
+    var data = null;
+    if (typeof body === 'string' && body !== '') {
+      try { data = JSON.parse(body); } catch (e) { return fail(400, 'invalid_request'); }
+    }
+    var m;
+
+    if (method === 'GET' && path === '/v1/vocab') return json(200, vocab);
+    if (method === 'GET' && path === '/v1/people/me') return json(200, { person: ME.person, tenant: ME.tenant, roles: demo.roles.slice() });
+    if (method === 'GET' && path === '/v1/people/me/unread') return json(200, unreadView());
+    if (method === 'GET' && path === '/v1/people/me/notify') return json(200, notifyView());
+    if (method === 'PUT' && path === '/v1/people/me/notify') {
+      if (unknownKeys(data, ['enabled', 'endpoint_url', 'clear_endpoint']).length) return fail(400, 'invalid_request');
+      if (data && typeof data.enabled === 'boolean') notify.enabled = data.enabled;
+      if (data && data.clear_endpoint === true) notify.endpoint = null;
+      if (data && typeof data.endpoint_url === 'string') {
+        var u;
+        try { u = new URL(data.endpoint_url); } catch (e) { u = null; }
+        if (!u || u.protocol !== 'https:' || u.host !== 'chat.example.com' || u.pathname.indexOf('/api/webhook/') !== 0) {
+          return fail(422, 'endpoint_not_allowed', '登録できるのは https://chat.example.com/api/webhook/ で始まる宛先だけです（見本の設定）。');
+        }
+        notify.endpoint = { tail: data.endpoint_url.slice(-4), last_status: null, last_tried_at: null };
+      }
+      return json(200, notifyView());
+    }
+    if (method === 'POST' && path === '/v1/people/me/notify/test') {
+      if (!notify.endpoint) return json(200, { result: 'no_endpoint' });
+      notify.endpoint.last_status = 'ok';
+      notify.endpoint.last_tried_at = new Date().toISOString();
+      return json(200, { result: 'ok' });
+    }
+
+    if (path === '/v1/cases' && method === 'GET') {
+      var bad = Array.from(query.keys()).filter(function (k) { return ['screen_id', 'open', 'limit', 'cursor'].indexOf(k) < 0; });
+      if (bad.length) return fail(400, 'invalid_request');
+      var list = cases.slice();
+      if (query.get('screen_id')) list = list.filter(function (c) { return c.place.screen_id === query.get('screen_id'); });
+      if (query.get('open') === '1') list = list.filter(function (c) { return isOpen(c.status); });
+      var start = Number(query.get('cursor') || 0);
+      var limit = Number(query.get('limit') || 3); // 見本は 3 件ずつ（「もっと見る」を見せるため）
+      var page = list.slice(start, start + limit);
+      var out = { cases: page.map(function (c) { return item(c, false); }) };
+      if (start + limit < list.length) out.next_cursor = String(start + limit);
+      return json(200, out);
+    }
+    if (path === '/v1/cases' && method === 'POST') {
+      if (unknownKeys(data, ['origin', 'kind', 'title', 'body', 'reporter_ref', 'tenant_ref', 'place', 'fingerprint', 'legacy_ref', 'promised_due']).length) return fail(400, 'invalid_request');
+      if (!data || data.origin !== 'human' || !data.title || !data.body) return fail(400, 'invalid_request');
+      if (!vocab.kinds.some(function (k) { return k.id === data.kind; })) return fail(400, 'unknown_kind');
+      if (Array.from(data.title).length > 255) return fail(400, 'title_too_long');
+      var needs = vocab.kinds.filter(function (k) { return k.id === data.kind; })[0].requires_approval;
+      seq += 1;
+      var c = {
+        number: 'app_one-' + seq, kind: data.kind, status: 'new', approval_state: needs ? 'pending' : 'not_required',
+        title: data.title, body: data.body, reporter_ref: ME.person, assignee_ref: '', place: data.place || {},
+        created_at: new Date().toISOString(), people: [], replies: [], attachments: []
+      };
+      cases.unshift(c);
+      return json(201, { number: c.number, status: c.status });
+    }
+
+    m = /^\/v1\/cases\/([^/]+)(?:\/([a-z]+))?$/.exec(path);
+    if (!m) return fail(404, 'not_found');
+    var number = decodeURIComponent(m[1]);
+    var sub = m[2] || '';
+    var target = find(number);
+    if (!target) return fail(404, 'not_found');
+
+    if (sub === '' && method === 'GET') return json(200, item(target, true));
+    if (sub === '' && method === 'PATCH') {
+      if (unknownKeys(data, ['status', 'approval_state', 'promised_due', 'hold_until', 'actor_ref', 'note', 'assignee_ref']).length) return fail(400, 'invalid_request');
+      if (data.status !== undefined && !hasRole('operate')) return fail(403, 'missing_role');
+      if (data.approval_state !== undefined && !hasRole('approve')) return fail(403, 'missing_role');
+      if (data.assignee_ref !== undefined && !hasRole('assign')) return fail(403, 'missing_role');
+      if (data.status !== undefined) target.status = data.status;
+      if (data.approval_state !== undefined) target.approval_state = data.approval_state;
+      if (data.assignee_ref !== undefined) target.assignee_ref = data.assignee_ref || '';
+      return json(200, item(target, true));
+    }
+    if (sub === 'people' && method === 'POST') {
+      var already = target.reporter_ref === ME.person || target.people.indexOf(ME.person) >= 0;
+      if (!already) target.people.push(ME.person);
+      return json(already ? 200 : 201, { added: !already });
+    }
+    if (sub === 'replies' && method === 'POST') {
+      if (unknownKeys(data, ['body', 'author_ref']).length || !data.body) return fail(400, 'invalid_request');
+      if (!hasRole('operate')) return fail(403, 'missing_role');
+      replySeq += 1;
+      target.replies.push({ id: String(100 + replySeq), body: data.body, author_ref: ME.person, replied_at: new Date().toISOString() });
+      return json(201, { id: 100 + replySeq });
+    }
+    if (sub === 'attachments' && method === 'POST') {
+      if (demo.imagesFail) return fail(503, 'attachments_not_configured');
+      var f = body && typeof body.get === 'function' ? body.get('file') : null;
+      if (!f) return fail(400, 'invalid_request');
+      attachSeq += 1;
+      var a = { id: String(attachSeq), filename: f.name || 'image', mime: f.type, size_bytes: f.size, sha256: '0'.repeat(64) };
+      target.attachments.push(a);
+      return json(201, a);
+    }
+    if (sub === 'reads' && method === 'POST') {
+      delete unread[number];
+      return json(204);
+    }
+    return fail(405, 'invalid_request');
+  }
+
+  function headerValue(headers, name) {
+    var keys = Object.keys(headers || {});
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i].toLowerCase() === name.toLowerCase()) return String(headers[keys[i]]);
+    }
+    return '';
+  }
+
+  // 中継の口と同じ、よそのサイトからの書き込みの断り方（取り決め 1）。
+  // GET・HEAD 以外は X-Requested-With: issuepost と、Content-Type: application/json が要る。
+  // 添付の口だけは multipart/form-data（境界はブラウザが付けるので、部品は Content-Type を書かない）。
+  function csrfProblem(method, path, headers, body) {
+    if (method === 'GET' || method === 'HEAD') return '';
+    if (headerValue(headers, 'X-Requested-With') !== 'issuepost') return 'X-Requested-With: issuepost が無い';
+    var type = headerValue(headers, 'Content-Type').split(';')[0].trim().toLowerCase();
+    var isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+    if (/\/v1\/cases\/[^/]+\/attachments$/.test(path)) {
+      return isForm && type === '' ? '' : '添付が multipart/form-data でない';
+    }
+    if (isForm) return '添付の口以外へ multipart を送った';
+    return type === 'application/json' ? '' : 'Content-Type が application/json でない';
+  }
+
+  window.fetch = function (input, init) {
+    var opts = init || {};
+    var method = String(opts.method || 'GET').toUpperCase();
+    var url = new URL(typeof input === 'string' ? input : input.url, 'https://app-one.example.com/');
+    var headers = opts.headers || {};
+    var names = Object.keys(headers);
+    var leaked = names.filter(function (n) { return /^(x-issuepost-|authorization$|cookie$)/i.test(n); });
+    var csrf = csrfProblem(method, url.pathname, headers, opts.body);
+    log(method + ' ' + url.pathname + url.search + (opts.body ? '  本文: ' + describeBody(opts.body) : '') +
+      (leaked.length ? '  ※身元の見出しあり: ' + leaked.join(',') : '') +
+      (csrf ? '  ※中継の口なら断る: ' + csrf : ''));
+    return new Promise(function (resolve) { setTimeout(resolve, 250); }).then(function () {
+      if (url.pathname.indexOf(BASE + '/v1/') !== 0) return fail(404, 'not_found');
+      if (leaked.length) return fail(400, 'invalid_request');
+      if (csrf) return fail(403, 'csrf_rejected');
+      return route(method, url.pathname.slice(BASE.length), url.searchParams, opts.body);
+    });
+  };
+
+  demo.otherReply = function () {
+    var c = find('app_one-14');
+    replySeq += 1;
+    c.replies.push({ id: String(100 + replySeq), body: '設定の場所を画面に書き足しました。', author_ref: 'u-3001', replied_at: new Date().toISOString() });
+    unread['app_one-14'] = true;
+  };
+})();
+</script>
+<script src="assets/component.js" data-issuepost-base="/kaizen" defer></script>
+</head>
+<body>
+<header class="demo-header">
+  <h1>見本のアプリ — 月次シート</h1>
+  <button type="button" id="demo-report">報告する</button>
+  <button type="button" id="demo-list">受け付けた案件</button>
+  <button type="button" id="demo-settings">知らせの受け取り</button>
+</header>
+<main>
+  <section class="demo-card">
+    <h2>この見本について</h2>
+    <p>部品（報告の窓・一覧と詳細・知らせの受け取り・未読の数）を、合成データだけで触れる見本です。window.fetch をこのページの中の作り物の台帳に差し替えているので、どこへも通信しません。</p>
+    <p>見ている人は u-1001（tenant_a）。窓では、画像の貼り付け（Ctrl+V）・ドラッグ・押して選ぶ・この画面を撮る、を試せます。</p>
+    <p>書きかけのまま × や Esc で閉じても、同じ画面で開き直すと戻ります。消えるのは、送って受け付けられたときと「やめる」を押したときだけです。app_one-12 の詳細には「知らせを送れなかったことがあります」の 1 行が出ます。</p>
+  </section>
+
+  <section class="demo-card">
+    <h2>作り物の台帳の切り替え</h2>
+    <label><input type="checkbox" class="demo-role" value="operate" checked> 状態と返事（operate）</label>
+    <label><input type="checkbox" class="demo-role" value="approve" checked> 承認（approve）</label>
+    <label><input type="checkbox" class="demo-role" value="assign" checked> 担当（assign）</label>
+    <br>
+    <label><input type="checkbox" id="demo-down"> 台帳を止める（送ると失敗し、書いた文が残る）</label>
+    <label><input type="checkbox" id="demo-images-fail"> 画像だけ失敗させる</label>
+    <br>
+    <button type="button" id="demo-other-reply">ほかの人が返事をした、にする（未読が増える）</button>
+    <label>主な色
+      <select id="demo-accent">
+        <option value="">既定</option>
+        <option value="#0f766e">緑</option>
+        <option value="#9a3412">茶</option>
+      </select>
+    </label>
+  </section>
+
+  <section class="demo-card" aria-label="アプリの画面の見本">
+    <h2>月次シート（アプリの画面の見本）</h2>
+    <div class="demo-sheet">
+      <span>項目</span><span>1 日</span><span>2 日</span><span>3 日</span>
+      <span>出勤</span><span>9:00</span><span>9:10</span><span>8:55</span>
+      <span>退勤</span><span>18:00</span><span>18:30</span><span>17:45</span>
+    </div>
+  </section>
+
+  <section class="demo-card">
+    <h2>部品が送った要求（このページの中だけの記録）</h2>
+    <pre id="demo-log"></pre>
+  </section>
+</main>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  'use strict';
+  var demo = window.issuepostDemo;
+  demo.log = document.getElementById('demo-log');
+
+  document.getElementById('demo-report').addEventListener('click', function () {
+    window.Issuepost.open({
+      screenId: 'monthly-sheet',
+      featureIds: [{ id: 'save', label: '保存' }, { id: 'export', label: '書き出し' }],
+      environment: 'staging',
+      version: '1.4.0',
+      url: 'https://app-one.example.com/sheets/monthly'
+    });
+  });
+  document.getElementById('demo-list').addEventListener('click', function () { window.Issuepost.openList(); });
+  document.getElementById('demo-settings').addEventListener('click', function () { window.Issuepost.openSettings(); });
+  window.Issuepost.mountBadge(document.getElementById('demo-list'));
+
+  Array.prototype.forEach.call(document.querySelectorAll('.demo-role'), function (box) {
+    box.addEventListener('change', function () {
+      demo.roles = Array.prototype.filter.call(document.querySelectorAll('.demo-role'), function (b) { return b.checked; })
+        .map(function (b) { return b.value; });
+    });
+  });
+  document.getElementById('demo-down').addEventListener('change', function (e) { demo.ledgerDown = e.target.checked; });
+  document.getElementById('demo-images-fail').addEventListener('change', function (e) { demo.imagesFail = e.target.checked; });
+  document.getElementById('demo-other-reply').addEventListener('click', function () { demo.otherReply(); });
+  document.getElementById('demo-accent').addEventListener('change', function (e) {
+    if (e.target.value) document.documentElement.style.setProperty('--issuepost-accent', e.target.value);
+    else document.documentElement.style.removeProperty('--issuepost-accent');
+  });
+});
+</script>
+</body>
+</html>
