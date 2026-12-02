@@ -187,6 +187,16 @@
       return json(200, { result: 'ok' });
     }
 
+    // 名前の口。台帳ではなくアプリの中継の口が答える（docs/relay.md）。名前は合成
+    if (path === '/v1/names' && method === 'GET') {
+      var demoNames = { 'u-1001': '見本 一郎', 'u-2002': '見本 二郎', 'u-3001': '見本 三郎', 'u-4004': '見本 四郎' };
+      var names = {};
+      String(query.get('refs') || '').split(',').forEach(function (ref) {
+        ref = ref.trim();
+        if (ref && Object.prototype.hasOwnProperty.call(demoNames, ref)) names[ref] = demoNames[ref];
+      });
+      return json(200, { ok: true, names: names });
+    }
     if (path === '/v1/cases' && method === 'GET') {
       var bad = Array.from(query.keys()).filter(function (k) { return ['screen_id', 'open', 'limit', 'cursor'].indexOf(k) < 0; });
       if (bad.length) return fail(400, 'invalid_request');

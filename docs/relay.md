@@ -97,6 +97,19 @@
 
 関連（`links`）・添付の削除・人の名指し（`/v1/people/{ref}`）は部品が使わないので通さない。
 
+### 名前の口（任意。中継の口が自分で答える）
+
+台帳は名簿を持たないので、案件の人の欄（報告した人・担当・返事を書いた人）は識別子のまま返る。
+部品は `GET /v1/names?refs=<識別子をカンマで>`（`<base>` を外したあと）で、**アプリに**名前を聞く。
+この口は**台帳へ送らず、中継の口が自分の名簿から答える。**
+
+- 応答は `{"ok":true,"names":{"<識別子>":"<名前>"}}`。引けない・見せない識別子は入れない（部品はその識別子をそのまま出す）
+- 返すのは、**見ている人に見せてよい人の名前だけ**（例: 同じ顧客の人）。頼まれていない識別子を返さない
+- 1 回に 200 件まで。ログインしていなければ 401。人ごとの応答なので `Cache-Control: no-store` と `Vary: Cookie`
+- 置かないアプリは 404 を返せばよい。部品は 404 を見て、その窓の中ではもう聞かない
+
+Go の `relay` では、`Config.Names` に名簿を引く関数を渡すと、この口を中継の口が答える（渡さなければ 404）。
+
 ## Go で置く
 
 `github.com/ishizakahiroshi/issuepost/relay` を使う。`Identify` にアプリのログインの状態から
@@ -122,6 +135,10 @@ h, err := relay.New(relay.Config{
 			roles = append(roles, relay.RoleOperate, relay.RoleAssign)
 		}
 		return relay.Identity{Person: s.UserID, Tenant: s.CustomerID, Roles: roles}, nil
+	},
+	// 任意。人の識別子を名前へ引く（名前の口）。見ている人に見せてよい人だけを返す。
+	Names: func(r *http.Request, id relay.Identity, refs []string) (map[string]string, error) {
+		return directory.NamesInCustomer(r.Context(), id.Tenant, refs) // アプリの名簿
 	},
 	// MaxBodyBytes: 0 なら 11 MiB（画像 1 枚 10MB と余白）。Timeout: 0 なら 30 秒。
 })

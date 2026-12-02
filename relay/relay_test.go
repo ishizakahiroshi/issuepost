@@ -563,3 +563,89 @@ func TestNewRejectsBadConfig(t *testing.T) {
 		}
 	}
 }
+
+// 名前の口はアプリの Names が答え、台帳へは送らない。頼んだ識別子の、空でない名前だけを返す。
+func TestNamesAnsweredByApp(t *testing.T) {
+	u := newUpstream(t)
+	var gotID Identity
+	var gotRefs []string
+	h := newRelay(t, u, func(c *Config) {
+		c.Names = func(r *http.Request, id Identity, refs []string) (map[string]string, error) {
+			gotID, gotRefs = id, refs
+			return map[string]string{"u-1001": "見本 一郎", "u-2002": " ", "u-9999": "頼んでいない人"}, nil
+		}
+	})
+	w := do(h, http.MethodGet, "/kaizen/v1/names?refs=u-1001,u-2002,%20u-1001%20,&refs=u-3003", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("状態 %d・本文 %s", w.Code, w.Body.String())
+	}
+	if u.hits.Load() != 0 {
+		t.Fatalf("台帳へ送った（%d 回）", u.hits.Load())
+	}
+	if gotID.Person != "u-1001" || gotID.Tenant != "tenant_a" {
+		t.Fatalf("本人が違う: %+v", gotID)
+	}
+	if strings.Join(gotRefs, ",") != "u-1001,u-2002,u-3003" {
+		t.Fatalf("識別子の並び・重なりの除き方が違う: %v", gotRefs)
+	}
+	if got := strings.TrimSpace(w.Body.String()); got != `{"names":{"u-1001":"見本 一郎"},"ok":true}` {
+		t.Fatalf("本文が違う: %s", got)
+	}
+	if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Vary") != "Cookie" {
+		t.Fatalf("人ごとの応答のヘッダーが無い: %v", w.Header())
+	}
+}
+
+// Names が無ければ 404（部品は識別子をそのまま出す）。台帳へも送らない。
+func TestNamesNotConfigured(t *testing.T) {
+	u := newUpstream(t)
+	h := newRelay(t, u, nil)
+	w := do(h, http.MethodGet, "/kaizen/v1/names?refs=u-1001", "")
+	if w.Code != http.StatusNotFound || u.hits.Load() != 0 {
+		t.Fatalf("状態 %d・台帳へ %d 回", w.Code, u.hits.Load())
+	}
+}
+
+// ログインしていなければ 401。多すぎる・長すぎる・制御文字の識別子は 400。Names のエラーは 500。
+func TestNamesRejects(t *testing.T) {
+	u := newUpstream(t)
+	calls := 0
+	names := func(r *http.Request, id Identity, refs []string) (map[string]string, error) {
+		calls++
+		return nil, errors.New("名簿を読めない")
+	}
+	anon := newRelay(t, u, func(c *Config) {
+		c.Names = names
+		c.Identify = func(*http.Request) (Identity, error) { return Identity{}, errors.New("ログインしていない") }
+	})
+	if w := do(anon, http.MethodGet, "/kaizen/v1/names?refs=u-1001", ""); w.Code != http.StatusUnauthorized {
+		t.Fatalf("ログインしていないのに %d", w.Code)
+	}
+	h := newRelay(t, u, func(c *Config) { c.Names = names })
+	many := make([]string, MaxNameRefs+1)
+	for i := range many {
+		many[i] = "u-" + strings.Repeat("1", 1) + string(rune('a'+i%26)) + strings.Repeat("x", i/26)
+	}
+	for _, q := range []string{
+		"refs=" + strings.Join(many, ","),
+		"refs=" + strings.Repeat("a", maxNameRefLen+1),
+		"refs=u-1%0d%0aX",
+	} {
+		if w := do(h, http.MethodGet, "/kaizen/v1/names?"+q, ""); w.Code != http.StatusBadRequest {
+			t.Fatalf("%.40s… が %d", q, w.Code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("断るべき要求で Names を呼んだ（%d 回）", calls)
+	}
+	if w := do(h, http.MethodGet, "/kaizen/v1/names?refs=u-1001", ""); w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), errNamesUnavailable) {
+		t.Fatalf("Names のエラーが %d・%s", w.Code, w.Body.String())
+	}
+	// 識別子が無ければ Names を呼ばずに空で返す
+	if w := do(h, http.MethodGet, "/kaizen/v1/names", ""); w.Code != http.StatusOK || calls != 1 {
+		t.Fatalf("空の問い合わせが %d・呼んだ回数 %d", w.Code, calls)
+	}
+	if u.hits.Load() != 0 {
+		t.Fatalf("台帳へ送った（%d 回）", u.hits.Load())
+	}
+}

@@ -731,6 +731,41 @@
     return true;
   }
 
+  /**
+   * 人の欄の見せ方。自分なら「自分」、名前の口が答えた名前があれば名前、無ければ識別子。
+   * 識別子が空なら empty。
+   */
+  function personLabel(ref, names, person, t, empty) {
+    if (typeof ref !== 'string' || ref === '') return empty;
+    if (person && ref === person) return t.me;
+    return names && hasOwn(names, ref) && typeof names[ref] === 'string' && names[ref] !== '' ? names[ref] : ref;
+  }
+
+  /** 名前の口の 1 回の上限（中継の口の MaxNameRefs と同じ）。 */
+  const NAME_REFS_MAX = 200;
+
+  /**
+   * 名前をまだ引いていない識別子を集める（報告した人・担当・返事を書いた人）。
+   * known に載っているもの（引いた・引けなかった）は外す。並びは出てきた順。
+   */
+  function refsToName(cases, known) {
+    const seen = {};
+    const out = [];
+    const take = function (ref) {
+      if (typeof ref !== 'string' || ref === '' || ref.length > REF_MAX) return;
+      if (hasOwn(seen, ref) || (known && hasOwn(known, ref))) return;
+      seen[ref] = true;
+      out.push(ref);
+    };
+    (cases || []).forEach(function (c) {
+      if (!c) return;
+      take(c.reporter_ref);
+      take(c.assignee_ref);
+      if (Array.isArray(c.replies)) c.replies.forEach(function (r) { if (r) take(r.author_ref); });
+    });
+    return out;
+  }
+
   /** 受け取り先として https の URL らしいか（形だけ。許すかどうかは台帳が決める）。 */
   function looksLikeHttpsUrl(value) {
     return typeof value === 'string' && /^https:\/\/[^\s/?#]+[^\s]*$/i.test(value.trim());
@@ -801,6 +836,9 @@
     statusTone: statusTone,
     assigneeChoices: assigneeChoices,
     passAssignee: passAssignee,
+    personLabel: personLabel,
+    refsToName: refsToName,
+    NAME_REFS_MAX: NAME_REFS_MAX,
     looksLikeHttpsUrl: looksLikeHttpsUrl,
     formatDateTime: formatDateTime,
     formatBytes: formatBytes,
@@ -906,6 +944,30 @@
       if (res.ok && res.data && typeof res.data === 'object') return res.data;
       throw res.ok ? { ok: false, status: res.status, code: 'bad_response' } : res;
     });
+  }
+
+  /**
+   * 識別子の名前を、アプリの名前の口（GET /v1/names）で引いて names へ足す。
+   * 引けなかった識別子は空の文字で覚え、同じ窓の中で何度も聞かない。
+   * 口が無い（404）なら、その窓の中ではもう聞かない（識別子のまま出す）。失敗しても画面は止めない。
+   */
+  async function loadNames(refs, state) {
+    if (state.off || !refs.length) return false;
+    let changed = false;
+    for (let i = 0; i < refs.length; i += NAME_REFS_MAX) {
+      const chunk = refs.slice(i, i + NAME_REFS_MAX);
+      const res = await api('GET', '/v1/names', { query: { refs: chunk.join(',') } });
+      if (!res.ok) {
+        if (res.status === 404) state.off = true;
+        return changed;
+      }
+      const got = res.data && res.data.names && typeof res.data.names === 'object' ? res.data.names : {};
+      chunk.forEach(function (ref) {
+        state.names[ref] = hasOwn(got, ref) && typeof got[ref] === 'string' ? got[ref] : '';
+      });
+      changed = true;
+    }
+    return changed;
   }
 
   function loadUnread() {
@@ -1594,6 +1656,8 @@
     if (!d) return Promise.resolve();
     const view = {
       cases: [], cursor: '', mine: false, assignee: '', showClosed: false,
+      // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
+      people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
     };
 
@@ -1644,7 +1708,9 @@
       const opts = [{ value: '', label: t.assigneeFilterAll }];
       if (person) opts.push({ value: '@me', label: t.assigneeFilterMe });
       opts.push({ value: '@none', label: t.assigneeFilterNone });
-      assigneeChoices(view.cases, person).forEach(function (ref) { opts.push({ value: 'r:' + ref, label: ref }); });
+      assigneeChoices(view.cases, person).forEach(function (ref) {
+        opts.push({ value: 'r:' + ref, label: personLabel(ref, view.people.names, null, t, ref) });
+      });
       const keep = opts.some(function (o) { return o.value === view.assignee; });
       if (!keep) view.assignee = '';
       assigneeSel.textContent = '';
@@ -1687,8 +1753,19 @@
     }
 
     function personCell(ref, person, empty) {
-      if (!ref) return empty;
-      return ref === person ? t.me : ref;
+      return personLabel(ref, view.people.names, person, t, empty);
+    }
+
+    // 名前の口で、まだ引いていない人の名前を引く。引けたら一覧を描き直す（先に識別子で出しておく）。
+    function fillListNames() {
+      return loadNames(refsToName(view.cases, view.people.names), view.people).then(function (changed) {
+        if (changed && current === d && !listView.hidden) renderRows();
+      });
+    }
+
+    // 詳細を描く前に、その案件に出てくる人の名前を引く（描いたあとに描き直すと、書きかけの欄が消える）。
+    function fillDetailNames(c) {
+      return loadNames(refsToName([c], view.people.names), view.people).catch(function () { return false; });
     }
 
     function caseRow(c, isOpen) {
@@ -1743,6 +1820,7 @@
       view.loaded = true;
       showMsg(listMsg, '');
       renderRows();
+      guard(fillListNames());
     }
 
     function backToList() {
@@ -1770,6 +1848,8 @@
         showMsg(msg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
         return;
       }
+      await fillDetailNames(res.data);
+      if (current !== d || view.openNumber !== number || detailView.hidden) return;
       renderDetail(res.data, '');
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
@@ -1786,6 +1866,8 @@
       }
       // 一覧の行も新しい値にする
       view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
+      await fillDetailNames(res.data);
+      if (current !== d || view.openNumber !== number || detailView.hidden) return;
       renderDetail(res.data, okMessage, focusKey);
     }
 
@@ -1814,7 +1896,7 @@
         [t.colStatus, statusCell],
         [t.colApproval, labelFor(vocab && vocab.approval_states, c.approval_state)],
         [t.colWaiting, waitingLabel(vocab, c.status, t)],
-        [t.colAssignee, c.assignee_ref ? c.assignee_ref : t.noAssignee],
+        [t.colAssignee, personLabel(c.assignee_ref, view.people.names, me && me.person, t, t.noAssignee)],
         [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
         [t.colCreated, formatDateTime(c.created_at) || t.none],
       ];
@@ -1834,7 +1916,7 @@
           c.replies.length === 0
             ? h('p', { class: 'issuepost-note', text: t.repliesEmpty })
             : h('ul', { class: 'issuepost-replies' }, c.replies.map(function (r) {
-              const who = r && me && r.author_ref === me.person ? t.me : (r && r.author_ref) || '';
+              const who = personLabel(r && r.author_ref, view.people.names, me && me.person, t, '');
               const when = formatDateTime(r && (r.replied_at || r.created_at));
               return h('li', { class: 'issuepost-reply' },
                 h('p', { class: 'issuepost-reply-meta', text: [who, when].filter(Boolean).join(t.metaSep) }),

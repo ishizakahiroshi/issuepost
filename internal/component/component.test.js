@@ -424,6 +424,29 @@ test('担当で絞る: 全部・自分・まだ誰も・その人', () => {
   assert.deepEqual(pick('r:p-2', 'p-1'), ['a-1', 'a-5']);
 });
 
+test('人の欄は 自分 → 名前 → 識別子 の順で出し、空なら決めた文字', () => {
+  const names = { 'u-2002': '見本 二郎', 'u-3003': '' };
+  assert.equal(c.personLabel('u-1001', names, 'u-1001', t, '—'), t.me);
+  assert.equal(c.personLabel('u-2002', names, 'u-1001', t, '—'), '見本 二郎');
+  assert.equal(c.personLabel('u-3003', names, 'u-1001', t, '—'), 'u-3003');
+  assert.equal(c.personLabel('u-4004', null, null, t, '—'), 'u-4004');
+  assert.equal(c.personLabel('', names, 'u-1001', t, 'まだ'), 'まだ');
+  assert.equal(c.personLabel(null, names, 'u-1001', t, 'まだ'), 'まだ');
+  assert.equal(c.personLabel('toString', {}, null, t, '—'), 'toString');
+});
+
+test('名前を引く識別子は 報告した人・担当・返事を書いた人 から、引いたものを除いて集める', () => {
+  const cases = [
+    { reporter_ref: 'u-1001', assignee_ref: 'u-3001', replies: [{ author_ref: 'u-3001' }, { author_ref: 'u-5005' }, null] },
+    { reporter_ref: 'u-2002', assignee_ref: null },
+    { reporter_ref: '', assignee_ref: 'x'.repeat(200) },
+    null,
+  ];
+  assert.deepEqual(c.refsToName(cases, {}), ['u-1001', 'u-3001', 'u-5005', 'u-2002']);
+  assert.deepEqual(c.refsToName(cases, { 'u-1001': '見本', 'u-2002': '' }), ['u-3001', 'u-5005']);
+  assert.equal(c.NAME_REFS_MAX, 200);
+});
+
 test('notifyTestMessage と deliveryLabel は結果の語を言葉にする', () => {
   assert.equal(c.notifyTestMessage('ok', t), t.testResults.ok);
   assert.equal(c.notifyTestMessage('not_allowed', t), t.testResults.not_allowed);

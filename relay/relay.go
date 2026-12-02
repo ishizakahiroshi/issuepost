@@ -104,7 +104,22 @@ type Config struct {
 	Timeout time.Duration
 	// Transport は台帳へ送る経路。nil なら既定。
 	Transport http.RoundTripper
+	// Names は、人の識別子（報告した人・担当・返事を書いた人）を表示名へ引く。任意。
+	// 部品は GET <Base>/v1/names?refs=a,b で呼ぶ。**台帳へは送らず、この関数が答える**
+	// （台帳は名簿を持たない。名前を知っているのはアプリだけ）。
+	// 返すのは、id の人に見せてよい人の名前だけにする（引けない・見せない識別子は入れない）。
+	// 頼まれていない識別子を返しても、口の側で捨てる。nil なら口は 404（部品は識別子をそのまま出す）。
+	Names func(r *http.Request, id Identity, refs []string) (map[string]string, error)
 }
+
+// NamesPath は、アプリ自身が答える「識別子 → 表示名」の口（Base を外した形）。
+const NamesPath = "v1/names"
+
+// MaxNameRefs は、名前の口が 1 回に受ける識別子の数の上限。
+const MaxNameRefs = 200
+
+// maxNameRefLen は、名前の口が受ける識別子 1 つの長さの上限（バイト）。
+const maxNameRefLen = 128
 
 // route は通してよい口 1 つ。public はログインしていなくても通す（部品のファイルだけ）。
 // multipart は本文に multipart/form-data を許す（添付の口だけ）。
@@ -170,6 +185,7 @@ const (
 	errIdentityInvalid   = "identity_invalid"
 	errCrossSite         = "cross_site_request"
 	errMediaType         = "unsupported_media_type"
+	errNamesUnavailable  = "names_unavailable"
 )
 
 type handler struct {
@@ -181,6 +197,7 @@ type handler struct {
 	maxBody  int64
 	timeout  time.Duration
 	client   *http.Client
+	names    func(*http.Request, Identity, []string) (map[string]string, error)
 }
 
 // New は中継の口を作る。設定が足りなければエラーを返す（穴の空いた口を作らない）。
@@ -233,6 +250,7 @@ func New(cfg Config) (http.Handler, error) {
 		identify: cfg.Identify,
 		maxBody:  maxBody,
 		timeout:  timeout,
+		names:    cfg.Names,
 		client: &http.Client{
 			Transport: transport,
 			// 転送を追わない。追った先は台帳とは限らず、合言葉を付けたまま送ることになる。
@@ -252,6 +270,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rest, ok := strings.CutPrefix(r.URL.Path, h.base+"/")
 	if !ok {
 		writeError(w, http.StatusNotFound, errNotFound)
+		return
+	}
+	// 名前の口はアプリが答える。台帳へは送らない。
+	if r.Method == http.MethodGet && rest == NamesPath {
+		h.serveNames(w, r)
 		return
 	}
 	rt := match(r.Method, rest)
@@ -366,6 +389,71 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(res.StatusCode)
 	_, _ = io.Copy(w, res.Body)
+}
+
+// serveNames は名前の口（GET <Base>/v1/names?refs=a,b）に答える。
+//
+// 答えるのはアプリの Names。**台帳へは送らない**（台帳は名簿を持たない）。
+// ログインしていなければ 401。識別子が多すぎる・形が読めなければ 400。
+// Names が頼まれていない識別子や空の名前を返しても、ここで捨てる（よけいな名簿を出さない）。
+func (h *handler) serveNames(w http.ResponseWriter, r *http.Request) {
+	if h.names == nil {
+		writeError(w, http.StatusNotFound, errNotFound)
+		return
+	}
+	id, err := h.identify(r)
+	if err != nil || strings.TrimSpace(id.Person) == "" {
+		writeError(w, http.StatusUnauthorized, errNotSignedIn)
+		return
+	}
+	refs, ok := parseNameRefs(r.URL.Query()["refs"])
+	if !ok {
+		writeError(w, http.StatusBadRequest, errBadRequest)
+		return
+	}
+	out := make(map[string]string, len(refs))
+	if len(refs) > 0 {
+		got, err := h.names(r, id, refs)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, errNamesUnavailable)
+			return
+		}
+		for _, ref := range refs {
+			if name := strings.TrimSpace(got[ref]); name != "" && headerSafe(name) {
+				out[ref] = name
+			}
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Vary", "Cookie")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "names": out})
+}
+
+// parseNameRefs は refs をカンマで分け、空白を落とし、重なりを除く。
+// 上限（MaxNameRefs）を超える・長すぎる・制御文字を含む識別子があれば ok=false。
+func parseNameRefs(values []string) ([]string, bool) {
+	seen := make(map[string]bool)
+	var refs []string
+	for _, v := range values {
+		for _, part := range strings.Split(v, ",") {
+			ref := strings.TrimSpace(part)
+			if ref == "" || seen[ref] {
+				continue
+			}
+			if len(ref) > maxNameRefLen || !headerSafe(ref) {
+				return nil, false
+			}
+			seen[ref] = true
+			refs = append(refs, ref)
+			if len(refs) > MaxNameRefs {
+				return nil, false
+			}
+		}
+	}
+	return refs, true
 }
 
 // checkWrite は GET・HEAD 以外の要求を確かめる（取り決め 1「よそのサイトからの書き込みを通さない」）。
