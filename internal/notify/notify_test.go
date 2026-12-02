@@ -654,6 +654,48 @@ func TestOperatorRoom(t *testing.T) {
 	}
 }
 
+// enabled = false の部屋へは送らず、記録も残さない。URL は残したまま止められる。
+func TestOperatorRoomSwitchedOff(t *testing.T) {
+	posted := 0
+	room := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posted++
+	}))
+	defer room.Close()
+	off := false
+	cfg := testConfig(t, func(c *Config) {
+		c.OperatorRoom = Room{URL: room.URL + "/api/webhook/room", Enabled: &off}
+	})
+	st := newFakeStore()
+	n, _ := newTestNotifier(cfg, st, nil)
+	n.Dispatch(Event{CaseID: 12, Trigger: TriggerNewCase, Actor: reporter})
+	n.Wait()
+
+	if posted != 0 || len(st.rows) != 0 {
+		t.Errorf("止めた部屋へ送った: posted=%d rows=%+v", posted, st.rows)
+	}
+}
+
+// 送るかどうかは、URL があって止める設定が無いときだけ。
+func TestRoomOn(t *testing.T) {
+	on, off := true, false
+	cases := []struct {
+		name string
+		room Room
+		want bool
+	}{
+		{"URL だけ", Room{URL: "https://chat.example.com/r"}, true},
+		{"URL と enabled = true", Room{URL: "https://chat.example.com/r", Enabled: &on}, true},
+		{"URL と enabled = false", Room{URL: "https://chat.example.com/r", Enabled: &off}, false},
+		{"URL が無い", Room{Enabled: &on}, false},
+		{"URL が空白だけ", Room{URL: "  "}, false},
+	}
+	for _, c := range cases {
+		if got := c.room.On(); got != c.want {
+			t.Errorf("%s: On() = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
 // 試しの 1 通。登録が無ければ no_endpoint、あれば送って直近の結果を残す。
 func TestSendTest(t *testing.T) {
 	ep := newEndpointServer(t, func(w http.ResponseWriter, _ *http.Request) {

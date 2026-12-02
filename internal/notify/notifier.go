@@ -319,12 +319,13 @@ func (n *Notifier) deliver(ev Event) {
 	)
 }
 
-// toOperatorRoom は新しい人の報告を運営側の部屋へ知らせる。部屋が設定に無ければ送らない。
+// toOperatorRoom は新しい人の報告を運営側の部屋へ知らせる。部屋が設定に無いか、
+// 止める設定（enabled = false）があれば送らない。
 func (n *Notifier) toOperatorRoom(ctx context.Context, ev Event, notice store.Notice, msg message) {
-	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
-	if room == "" {
+	if !n.cfg.OperatorRoom.On() {
 		return
 	}
+	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
 	r := n.postForm(ctx, room, msg)
 	row := store.Delivery{CaseID: ev.CaseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: r}
 	if err := n.st.RecordDeliveries(ctx, []store.Delivery{row}); err != nil {

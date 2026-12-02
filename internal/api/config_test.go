@@ -138,6 +138,10 @@ func TestExampleFileLoads(t *testing.T) {
 	if !cfg.Notify.Enabled || !cfg.Notify.EndpointsAllowed() {
 		t.Error("雛形の知らせの節が読めていない")
 	}
+	// 運営側の部屋の切り替え（enabled）が読めていること。
+	if r := cfg.Notify.OperatorRoom; r.Enabled == nil || !*r.Enabled || !r.On() {
+		t.Error("雛形の運営側の部屋の enabled が読めていない")
+	}
 	if cfg.Label("ja", "bug") == "bug" {
 		t.Error("雛形の言葉が読めていない")
 	}

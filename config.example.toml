@@ -206,8 +206,11 @@ key = "replace-me-with-the-relay-key"
 env = "本番"
 
 # 新しい人の報告を知らせる運営側の部屋。書かなければ送らない。
+# 止めるときは enabled = false（url は残しておけるので、戻すときに宛先を探し直さなくてよい）。
+# enabled を書かなければ送る。止めても url の検査はする。
 [notify.operator_room]
 url = "https://chat.example.com/api/webhook/room-token"
+enabled = true
 
 # 知らせに載せる「開く先」。アプリ（source）ごとに 1 つ。{number} が案件番号になる。
 # 書かなければ、そのアプリの知らせには開く先を載せない。

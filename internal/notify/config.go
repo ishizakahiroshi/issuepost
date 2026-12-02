@@ -96,6 +96,18 @@ type Relay struct {
 // Room は運営側の部屋。
 type Room struct {
 	URL string `toml:"url"`
+	// Enabled は送るかどうかの切り替え。書かなければ送る（URL があるときだけ）。
+	// false にすると、URL を残したまま止められる。止めるために URL を消すと、
+	// 送り直すときに宛先を探し直すことになる。
+	Enabled *bool `toml:"enabled"`
+}
+
+// On は、この部屋へ送るかどうか。URL があり、止める設定が無いときだけ送る。
+func (r Room) On() bool {
+	if strings.TrimSpace(r.URL) == "" {
+		return false
+	}
+	return r.Enabled == nil || *r.Enabled
 }
 
 // CaseURL は、知らせに載せる「開く先」の形。{number} が案件番号に置き換わる。
