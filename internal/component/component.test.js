@@ -537,3 +537,9 @@ test('I18N.ja の文言はすべて空でない文字列', () => {
   };
   walk(t, '');
 });
+
+test('報告の窓の見出しに、これまでの一覧へ移る文言がある（送る前にも一覧を開ける）', () => {
+  assert.equal(typeof t.headList, 'string');
+  assert.ok(t.headList.includes('一覧'));
+  assert.notEqual(t.headList, t.openList);
+});

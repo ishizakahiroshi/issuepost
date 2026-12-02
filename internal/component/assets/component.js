@@ -80,6 +80,8 @@
       received: '受け付けました。番号は {number} です。',
       receivedImagesFailed: '番号 {number} は受け付けました。画像 {failed} 枚は送れませんでした。',
       openList: '一覧で見る',
+      // 報告の窓の見出しの右（× の左）。書く前にも、これまでの案件をすぐ開けるように
+      headList: '📋 これまでの一覧',
 
       listTitle: '受け付けた案件',
       filterLabel: '絞り込み',
@@ -1057,7 +1059,8 @@
   // 書きかけ。鍵は draftKey(画面 ID)。ページの記憶の中だけに持つ
   const drafts = new Map();
 
-  function createDialog(title, variant) {
+  // headExtras は見出しの右（× の左）に並べるもの。無ければ題名と × だけ
+  function createDialog(title, variant, headExtras) {
     if (current) {
       if (current.busy) {
         current.dialog.focus();
@@ -1070,6 +1073,9 @@
     const closeBtn = h('button', { type: 'button', class: 'issuepost-icon-btn', 'aria-label': t.close, text: '×' });
     const body = h('div', { class: 'issuepost-dialog-body' });
     const footer = h('div', { class: 'issuepost-dialog-foot' });
+    const head = h('div', { class: 'issuepost-dialog-head' }, h('h2', { id: titleId, class: 'issuepost-title', text: title }));
+    (Array.isArray(headExtras) ? headExtras : []).forEach(function (el) { if (el) head.appendChild(el); });
+    head.appendChild(closeBtn);
     const dialog = h('div', {
       class: 'issuepost-dialog issuepost-dialog-' + variant,
       role: 'dialog',
@@ -1077,7 +1083,7 @@
       'aria-labelledby': titleId,
       tabindex: '-1',
     },
-    h('div', { class: 'issuepost-dialog-head' }, h('h2', { id: titleId, class: 'issuepost-title', text: title }), closeBtn),
+    head,
     body,
     footer);
     const root = h('div', { class: 'issuepost issuepost-layer' }, h('div', { class: 'issuepost-backdrop' }), dialog);
@@ -1241,8 +1247,12 @@
 
   function openReport(options) {
     const o = options && typeof options === 'object' ? options : {};
-    const d = createDialog(t.reportTitle, 'report');
+    // 書く窓からも、これまでの案件の一覧へ移れる（前は送ったあとにしか出なかった）。
+    // × と同じ閉じ方なので、書きかけは残る。送っている間は lockControls が止める
+    const listLink = h('button', { type: 'button', class: 'issuepost-btn issuepost-btn-small issuepost-head-link', text: t.headList });
+    const d = createDialog(t.reportTitle, 'report', [listLink]);
     if (!d) return Promise.resolve();
+    listLink.addEventListener('click', function () { closeDialog(); guard(openListDialog()); });
     let limits = limitsFrom(null);
     const state = { files: [], sent: false };
     const urls = new Map();

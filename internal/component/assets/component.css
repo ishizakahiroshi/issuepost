@@ -128,6 +128,17 @@
   border-bottom: 1px solid var(--ip-border);
 }
 
+/* 見出しの右（× の左）に並べるもの。題名は狭い画面で折り返し、こちらは折り返さない */
+.issuepost .issuepost-dialog-head .issuepost-title {
+  min-width: 0;
+}
+
+.issuepost .issuepost-dialog-head .issuepost-head-link {
+  flex: 0 0 auto;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
 .issuepost .issuepost-dialog-body {
   flex: 1 1 auto;
   min-height: 0;
