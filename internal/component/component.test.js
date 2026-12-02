@@ -358,6 +358,72 @@ test('labelFor・waitingLabel・kindNeedsApproval は語彙を引き、無けれ
   assert.equal(c.kindNeedsApproval(null, 'request'), false);
 });
 
+test('一覧はまだのものと終わったものに分け、終わったものの 1 行は語彙の名前でまとめる', () => {
+  const vocab = {
+    statuses: [
+      { id: 'new', label: '受け付けた', open: true, terminal: false, waiting: 'us' },
+      { id: 'investigated', label: '調べた', open: true, terminal: false, waiting: 'them' },
+      { id: 'done', label: '直した', open: false, terminal: true },
+      { id: 'dropped', label: '見送った', open: false, terminal: true },
+    ],
+  };
+  const cases = [
+    { number: 'a-5', status: 'done' },
+    { number: 'a-4', status: 'new' },
+    { number: 'a-3', status: 'dropped' },
+    { number: 'a-2', status: 'investigated' },
+    { number: 'a-1', status: 'zzz' },
+    null,
+  ];
+  const parts = c.splitByOpen(cases, vocab);
+  assert.deepEqual(parts.open.map((x) => x.number), ['a-4', 'a-2', 'a-1']);
+  assert.deepEqual(parts.closed.map((x) => x.number), ['a-5', 'a-3']);
+  // 語彙が読めないときは、全部まだの側に置く（見落とさない）
+  assert.equal(c.splitByOpen(cases, null).closed.length, 0);
+  assert.equal(c.isOpenStatus(vocab, 'done'), false);
+  assert.equal(c.isOpenStatus(vocab, 'zzz'), true);
+  assert.equal(c.closedFoldLabel(vocab, 2, t), '直した・見送った（2 件）');
+  assert.equal(c.closedFoldLabel(null, 3, t), t.closedFallback + '（3 件）');
+  assert.equal(c.statusTone(vocab, 'new'), 'us');
+  assert.equal(c.statusTone(vocab, 'investigated'), 'them');
+  assert.equal(c.statusTone(vocab, 'done'), 'done');
+  assert.equal(c.statusTone(null, 'done'), 'us');
+});
+
+test('◯日前は利用者の暦の日で数え、7 日を超えたら old を立てる', () => {
+  const now = new Date(2026, 11, 2, 9, 0);
+  assert.equal(c.daysSince(new Date(2026, 11, 2, 0, 5).toISOString(), now), 0);
+  assert.equal(c.daysSince(new Date(2026, 11, 1, 23, 59).toISOString(), now), 1);
+  assert.equal(c.daysSince(new Date(2026, 10, 24, 12, 0).toISOString(), now), 8);
+  assert.equal(c.daysSince(new Date(2026, 11, 3, 1, 0).toISOString(), now), 0);
+  assert.equal(c.daysSince('', now), null);
+  assert.equal(c.daysSince('not a date', now), null);
+  assert.deepEqual(c.agoInfo(0, t), { text: t.today, old: false });
+  assert.deepEqual(c.agoInfo(7, t), { text: '7 日前', old: false });
+  assert.deepEqual(c.agoInfo(8, t), { text: '8 日前', old: true });
+  assert.equal(c.agoInfo(null, t), null);
+  assert.equal(c.formatMonthDay(new Date(2026, 0, 5, 10, 0).toISOString()), '01/05');
+  assert.equal(c.formatMonthDay('x'), '');
+});
+
+test('担当で絞る: 全部・自分・まだ誰も・その人', () => {
+  const cases = [
+    { number: 'a-1', assignee_ref: 'p-2' },
+    { number: 'a-2', assignee_ref: null },
+    { number: 'a-3', assignee_ref: 'p-1' },
+    { number: 'a-4', assignee_ref: 'p-3' },
+    { number: 'a-5', assignee_ref: 'p-2' },
+  ];
+  assert.deepEqual(c.assigneeChoices(cases, 'p-1'), ['p-2', 'p-3']);
+  assert.deepEqual(c.assigneeChoices(cases, null), ['p-1', 'p-2', 'p-3']);
+  const pick = (v, me) => cases.filter((x) => c.passAssignee(x, v, me)).map((x) => x.number);
+  assert.deepEqual(pick('', 'p-1'), ['a-1', 'a-2', 'a-3', 'a-4', 'a-5']);
+  assert.deepEqual(pick('@me', 'p-1'), ['a-3']);
+  assert.deepEqual(pick('@me', null), []);
+  assert.deepEqual(pick('@none', 'p-1'), ['a-2']);
+  assert.deepEqual(pick('r:p-2', 'p-1'), ['a-1', 'a-5']);
+});
+
 test('notifyTestMessage と deliveryLabel は結果の語を言葉にする', () => {
   assert.equal(c.notifyTestMessage('ok', t), t.testResults.ok);
   assert.equal(c.notifyTestMessage('not_allowed', t), t.testResults.not_allowed);

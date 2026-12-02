@@ -87,6 +87,20 @@
       filterMine: '自分の報告',
       listEmpty: '案件はありません。',
       listMineEmpty: '読み込んだ中に、自分の報告はありません。',
+      openEmpty: 'まだ終わっていない案件はありません。',
+      // 終わった案件をたたんだ 1 行。{labels} は語彙の終わりの状態の名前を「・」でつないだもの
+      closedFold: '{labels}（{n} 件）',
+      closedFallback: '終わったもの',
+      colTitle: '件名',
+      colReporter: '報告した人',
+      colCreatedDate: '受け付けた日',
+      today: '今日',
+      daysAgo: '{n} 日前',
+      assigneeFilterLabel: '担当',
+      assigneeFilterAll: 'みんな',
+      assigneeFilterMe: '自分',
+      assigneeFilterNone: 'まだ誰も',
+      assigneeNotYet: 'まだ',
       loadMore: 'もっと見る',
       listLoadFailed: '一覧を読めませんでした。',
       unreadMark: '未読',
@@ -620,6 +634,103 @@
     return !!(c && person && c.reporter_ref === person);
   }
 
+  /**
+   * 一覧で「まだ終わっていない」側に置く状態か。語彙の statuses[].open を見る。
+   * 語彙が読めない・知らない状態は、まだの側に置く（終わったものに紛れて見落とすより、上に出るほうがよい）。
+   */
+  function isOpenStatus(vocab, statusId) {
+    const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
+    for (let i = 0; i < statuses.length; i++) {
+      const s = statuses[i];
+      if (s && s.id === statusId) return s.terminal !== true;
+    }
+    return true;
+  }
+
+  /** 一覧を、まだのものと終わったものに分ける。それぞれの中の並びは受け取った順のまま。 */
+  function splitByOpen(cases, vocab) {
+    const open = [];
+    const closed = [];
+    (cases || []).forEach(function (c) {
+      if (!c) return;
+      (isOpenStatus(vocab, c.status) ? open : closed).push(c);
+    });
+    return { open: open, closed: closed };
+  }
+
+  /** 終わった案件をたたんだ 1 行の文。語彙の終わりの状態の名前をつなぐ。 */
+  function closedFoldLabel(vocab, count, t) {
+    const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
+    const labels = statuses
+      .filter(function (s) { return s && s.terminal === true; })
+      .map(function (s) { return typeof s.label === 'string' && s.label !== '' ? s.label : String(s.id); });
+    return fmt(t.closedFold, { labels: labels.length ? labels.join('・') : t.closedFallback, n: count });
+  }
+
+  /** 受け付けてから何日たったか（利用者の暦の日で数える）。読めなければ null。 */
+  function daysSince(value, now) {
+    if (typeof value !== 'string' || value === '') return null;
+    const d = new Date(value);
+    const n = now instanceof Date ? now : new Date();
+    if (isNaN(d.getTime()) || isNaN(n.getTime())) return null;
+    const day = function (x) { return Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()); };
+    return Math.max(0, Math.round((day(n) - day(d)) / 86400000));
+  }
+
+  /** 「◯日前」。STALE_DAYS を超えたら old を立てる（色を変えて目に留める）。 */
+  const STALE_DAYS = 7;
+  function agoInfo(days, t) {
+    if (days === null || days === undefined) return null;
+    return { text: days <= 0 ? t.today : fmt(t.daysAgo, { n: days }), old: days > STALE_DAYS };
+  }
+
+  /** 日付を利用者の時刻で MM/DD に。読めなければ空。 */
+  function formatMonthDay(value) {
+    if (typeof value !== 'string' || value === '') return '';
+    const d = new Date(value);
+    if (isNaN(d.getTime())) return '';
+    const p = function (n) { return String(n).padStart(2, '0'); };
+    return p(d.getMonth() + 1) + '/' + p(d.getDate());
+  }
+
+  /**
+   * 状態の色の分け方。台帳ごとに状態の名前は違うので、名前ではなく語彙の性質で決める。
+   * 終わった → done、相手待ち → them、それ以外のまだ → us。
+   */
+  function statusTone(vocab, statusId) {
+    const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
+    for (let i = 0; i < statuses.length; i++) {
+      const s = statuses[i];
+      if (!s || s.id !== statusId) continue;
+      if (s.terminal === true) return 'done';
+      return s.waiting === 'them' ? 'them' : 'us';
+    }
+    return 'us';
+  }
+
+  /** 担当で絞る欄の選択肢。読み込んだ案件に出てくる担当（自分を除く）を並べる。 */
+  function assigneeChoices(cases, person) {
+    const seen = {};
+    const out = [];
+    (cases || []).forEach(function (c) {
+      const ref = c && typeof c.assignee_ref === 'string' ? c.assignee_ref : '';
+      if (ref === '' || ref === person || hasOwn(seen, ref)) return;
+      seen[ref] = true;
+      out.push(ref);
+    });
+    return out.sort();
+  }
+
+  /** 担当で絞る。'' は全部、'@me' は自分、'@none' はまだ誰も、'r:<識別子>' はその人。 */
+  function passAssignee(c, value, person) {
+    if (!value) return true;
+    const ref = c && typeof c.assignee_ref === 'string' ? c.assignee_ref : '';
+    if (value === '@me') return !!person && ref === person;
+    if (value === '@none') return ref === '';
+    if (value.indexOf('r:') === 0) return ref === value.slice(2);
+    return true;
+  }
+
   /** 受け取り先として https の URL らしいか（形だけ。許すかどうかは台帳が決める）。 */
   function looksLikeHttpsUrl(value) {
     return typeof value === 'string' && /^https:\/\/[^\s/?#]+[^\s]*$/i.test(value.trim());
@@ -681,6 +792,15 @@
     notifyTestMessage: notifyTestMessage,
     deliveryLabel: deliveryLabel,
     isMine: isMine,
+    isOpenStatus: isOpenStatus,
+    splitByOpen: splitByOpen,
+    closedFoldLabel: closedFoldLabel,
+    daysSince: daysSince,
+    agoInfo: agoInfo,
+    formatMonthDay: formatMonthDay,
+    statusTone: statusTone,
+    assigneeChoices: assigneeChoices,
+    passAssignee: passAssignee,
     looksLikeHttpsUrl: looksLikeHttpsUrl,
     formatDateTime: formatDateTime,
     formatBytes: formatBytes,
@@ -1472,17 +1592,35 @@
   function openListDialog() {
     const d = createDialog(t.listTitle, 'list');
     if (!d) return Promise.resolve();
-    const view = { cases: [], cursor: '', mine: false, me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '' };
+    const view = {
+      cases: [], cursor: '', mine: false, assignee: '', showClosed: false,
+      me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
+    };
 
     const filterAll = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'true', text: t.filterAll });
     const filterMine = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'false', text: t.filterMine, disabled: true });
-    const rows = h('ul', { class: 'issuepost-rows' });
+    const assigneeId = uid('assignee');
+    const assigneeSel = h('select', { id: assigneeId, class: 'issuepost-input issuepost-filter-select' });
+    // 表。まだのものを上に、終わったものは下の 1 行にたたむ（たたむ・開くは行を隠すだけ）。
+    const rows = h('tbody', null);
+    const table = h('table', { class: 'issuepost-table' },
+      h('thead', null, h('tr', null,
+        h('th', { scope: 'col', class: 'issuepost-col-number', text: t.colNumber }),
+        h('th', { scope: 'col', class: 'issuepost-col-kind', text: t.colKind }),
+        h('th', { scope: 'col', class: 'issuepost-col-title', text: t.colTitle }),
+        h('th', { scope: 'col', class: 'issuepost-col-reporter', text: t.colReporter }),
+        h('th', { scope: 'col', class: 'issuepost-col-assignee', text: t.colAssignee }),
+        h('th', { scope: 'col', class: 'issuepost-col-created', text: t.colCreatedDate }),
+        h('th', { scope: 'col', class: 'issuepost-col-status', text: t.colStatus }))),
+      rows);
     const moreBtn = button(t.loadMore, { small: true });
     moreBtn.hidden = true;
     const listMsg = messageArea();
     const listView = h('div', { class: 'issuepost-listview' },
-      h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
-      rows,
+      h('div', { class: 'issuepost-list-filters' },
+        h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
+        h('label', { class: 'issuepost-filter', for: assigneeId }, h('span', { text: t.assigneeFilterLabel + ':' }), assigneeSel)),
+      h('div', { class: 'issuepost-table-wrap' }, table),
       h('div', { class: 'issuepost-more' }, moreBtn),
       listMsg);
     const detailView = h('div', { class: 'issuepost-detailview', hidden: true });
@@ -1497,46 +1635,96 @@
     }
     filterAll.addEventListener('click', function () { setFilter(false); });
     filterMine.addEventListener('click', function () { setFilter(true); });
+    assigneeSel.addEventListener('change', function () { view.assignee = assigneeSel.value; renderRows(); });
     moreBtn.addEventListener('click', function () { guard(loadPage(view.cursor)); });
+
+    // 担当で絞る欄。選んでいたものは読み足しても残す。
+    function renderAssigneeOptions() {
+      const person = view.me && view.me.person;
+      const opts = [{ value: '', label: t.assigneeFilterAll }];
+      if (person) opts.push({ value: '@me', label: t.assigneeFilterMe });
+      opts.push({ value: '@none', label: t.assigneeFilterNone });
+      assigneeChoices(view.cases, person).forEach(function (ref) { opts.push({ value: 'r:' + ref, label: ref }); });
+      const keep = opts.some(function (o) { return o.value === view.assignee; });
+      if (!keep) view.assignee = '';
+      assigneeSel.textContent = '';
+      opts.forEach(function (o) { assigneeSel.appendChild(h('option', { value: o.value, text: o.label })); });
+      assigneeSel.value = view.assignee;
+    }
 
     function renderRows() {
       rows.textContent = '';
+      renderAssigneeOptions();
       const person = view.me && view.me.person;
-      const shown = view.mine ? view.cases.filter(function (c) { return isMine(c, person); }) : view.cases;
+      const shown = view.cases.filter(function (c) {
+        return (!view.mine || isMine(c, person)) && passAssignee(c, view.assignee, person);
+      });
       if (view.loaded && shown.length === 0) {
-        rows.appendChild(h('li', { class: 'issuepost-empty', text: view.mine ? t.listMineEmpty : t.listEmpty }));
+        rows.appendChild(emptyRow(view.mine ? t.listMineEmpty : t.listEmpty));
+        moreBtn.hidden = !view.cursor;
+        return;
       }
-      shown.forEach(function (c) { rows.appendChild(h('li', null, rowButton(c))); });
+      const parts = splitByOpen(shown, view.vocab);
+      if (view.loaded && parts.open.length === 0) rows.appendChild(emptyRow(t.openEmpty));
+      parts.open.forEach(function (c) { rows.appendChild(caseRow(c, true)); });
+      if (parts.closed.length > 0) {
+        const toggle = h('button', {
+          type: 'button',
+          class: 'issuepost-fold-btn',
+          'aria-expanded': view.showClosed ? 'true' : 'false',
+          onclick: function () { view.showClosed = !view.showClosed; renderRows(); },
+        },
+        h('span', { class: 'issuepost-fold-mark', 'aria-hidden': 'true', text: view.showClosed ? '▾' : '▸' }),
+        h('span', { text: closedFoldLabel(view.vocab, parts.closed.length, t) }));
+        rows.appendChild(h('tr', { class: 'issuepost-fold' }, h('td', { colspan: '7' }, toggle)));
+        if (view.showClosed) parts.closed.forEach(function (c) { rows.appendChild(caseRow(c, false)); });
+      }
       moreBtn.hidden = !view.cursor;
     }
 
-    function rowButton(c) {
-      const statuses = view.vocab && view.vocab.statuses;
-      if (c.locked) {
+    function emptyRow(text) {
+      return h('tr', { class: 'issuepost-empty-row' }, h('td', { colspan: '7', class: 'issuepost-empty', text: text }));
+    }
+
+    function personCell(ref, person, empty) {
+      if (!ref) return empty;
+      return ref === person ? t.me : ref;
+    }
+
+    function caseRow(c, isOpen) {
+      const vocab = view.vocab;
+      const person = view.me && view.me.person;
+      const title = truncateTitle(c.title, 80);
+      const titleCell = c.locked
         // 開けない案件（関わった案件だけを見せる設定で、関わっていない）。押せない行にする。
-        return h('div', { class: 'issuepost-row issuepost-row-locked', 'data-number': c.number },
-          h('span', { class: 'issuepost-row-head' },
-            h('span', { class: 'issuepost-number', text: c.number }),
-            h('span', { class: 'issuepost-pill', text: labelFor(statuses, c.status) })),
-          h('span', { class: 'issuepost-row-title', text: truncateTitle(c.title, 80) }),
-          h('span', { class: 'issuepost-row-meta', text: t.lockedNote }));
-      }
-      const meta = [
-        t.colWaiting + ': ' + waitingLabel(view.vocab, c.status, t),
-        t.colAssignee + ': ' + (c.assignee_ref ? c.assignee_ref : t.noAssignee),
-      ].join(t.metaSep);
-      return h('button', {
-        type: 'button',
-        class: 'issuepost-row',
+        ? h('td', { class: 'issuepost-col-title' },
+          h('span', { class: 'issuepost-row-title', text: title }),
+          h('span', { class: 'issuepost-row-meta', text: t.lockedNote }))
+        : h('td', { class: 'issuepost-col-title' },
+          h('button', {
+            type: 'button',
+            class: 'issuepost-title-btn',
+            'data-number': c.number,
+            onclick: function (e) { e.stopPropagation(); guard(openDetail(c.number)); },
+          }, title));
+      const ago = isOpen ? agoInfo(daysSince(c.created_at), t) : null;
+      const tr = h('tr', {
+        class: 'issuepost-case' + (c.locked ? ' issuepost-case-locked' : '') + (isMine(c, person) ? ' issuepost-case-mine' : ''),
         'data-number': c.number,
-        onclick: function () { guard(openDetail(c.number)); },
+        onclick: c.locked ? null : function () { guard(openDetail(c.number)); },
       },
-      h('span', { class: 'issuepost-row-head' },
-        h('span', { class: 'issuepost-number', text: c.number }),
-        h('span', { class: 'issuepost-pill', text: labelFor(statuses, c.status) }),
-        view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null),
-      h('span', { class: 'issuepost-row-title', text: truncateTitle(c.title, 80) }),
-      h('span', { class: 'issuepost-row-meta', text: meta }));
+      h('td', { class: 'issuepost-col-number' }, h('span', { class: 'issuepost-number', text: c.number })),
+      h('td', { class: 'issuepost-col-kind' }, h('span', { class: 'issuepost-kind', text: labelFor(vocab && vocab.kinds, c.kind) })),
+      titleCell,
+      h('td', { class: 'issuepost-col-reporter issuepost-who', text: personCell(c.reporter_ref, person, t.none) }),
+      h('td', { class: 'issuepost-col-assignee issuepost-who', text: personCell(c.assignee_ref, person, t.assigneeNotYet) }),
+      h('td', { class: 'issuepost-col-created issuepost-who' },
+        h('span', { text: formatMonthDay(c.created_at) }),
+        ago ? h('span', { class: 'issuepost-ago' + (ago.old ? ' issuepost-ago-old' : ''), text: ago.text }) : null),
+      h('td', { class: 'issuepost-col-status' },
+        h('span', { class: 'issuepost-pill issuepost-tone-' + statusTone(vocab, c.status), text: labelFor(vocab && vocab.statuses, c.status) }),
+        view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null));
+      return tr;
     }
 
     async function loadPage(cursor) {
@@ -1562,7 +1750,7 @@
       detailView.textContent = '';
       listView.hidden = false;
       renderRows();
-      const row = view.openNumber ? rows.querySelector('[data-number="' + cssEscape(view.openNumber) + '"]') : null;
+      const row = view.openNumber ? rows.querySelector('button[data-number="' + cssEscape(view.openNumber) + '"]') : null;
       (row || filterAll).focus();
     }
 

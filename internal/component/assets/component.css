@@ -207,7 +207,8 @@
 .issuepost .issuepost-btn,
 .issuepost .issuepost-icon-btn,
 .issuepost .issuepost-drop,
-.issuepost .issuepost-row,
+.issuepost .issuepost-title-btn,
+.issuepost .issuepost-fold-btn,
 .issuepost .issuepost-seg,
 .issuepost .issuepost-thumb-remove {
   -webkit-appearance: none;
@@ -625,50 +626,204 @@
   font-weight: 600;
 }
 
-.issuepost .issuepost-rows > li + li {
-  margin-top: 6px;
+/*
+ * 一覧は表。まだ終わっていない案件を上に、終わった案件は下の 1 行にたたむ。
+ * 何が終わって何が残っているかを、行を読まずに分かるようにする（状態の色・◯日前）。
+ */
+.issuepost .issuepost-dialog-list {
+  max-width: 960px;
 }
 
-.issuepost .issuepost-row {
+.issuepost .issuepost-list-filters {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+}
+
+.issuepost .issuepost-list-filters .issuepost-segs {
+  margin: 0;
+}
+
+.issuepost .issuepost-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-filter .issuepost-filter-select {
+  width: auto;
+  min-height: 36px;
+  padding: 4px 8px;
+}
+
+.issuepost .issuepost-table-wrap {
+  overflow-x: auto;
+}
+
+.issuepost .issuepost-table {
   width: 100%;
-  padding: 10px 12px;
-  border: 1px solid var(--ip-border);
-  border-radius: calc(var(--ip-radius) - 2px);
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.issuepost .issuepost-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 8px;
+  border-bottom: 2px solid var(--ip-border);
   background: var(--ip-bg);
-  color: var(--ip-text);
+  color: var(--ip-muted);
+  font-size: 12px;
+  font-weight: 600;
   text-align: left;
+  white-space: nowrap;
 }
 
-.issuepost .issuepost-row:hover {
-  border-color: var(--ip-accent);
+.issuepost .issuepost-table td {
+  padding: 9px 8px;
+  border-bottom: 1px solid var(--ip-border);
+  vertical-align: top;
 }
 
-/* 開けない行（押せない）。枠の色を変えない。 */
-.issuepost .issuepost-row-locked,
-.issuepost .issuepost-row-locked:hover {
-  border-color: var(--ip-border);
+.issuepost .issuepost-case {
+  cursor: pointer;
+}
+
+.issuepost .issuepost-case:hover td {
   background: var(--ip-surface);
+}
+
+/* 自分が報告した行 */
+.issuepost .issuepost-case-mine td {
+  background: #fefce8;
+}
+
+/* 開けない行（押せない） */
+.issuepost .issuepost-case-locked,
+.issuepost .issuepost-case-locked:hover td {
   cursor: default;
 }
 
-.issuepost .issuepost-row-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
+.issuepost .issuepost-case-locked td {
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-title-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ip-text);
+  font-weight: 600;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.issuepost .issuepost-title-btn:hover {
+  color: var(--ip-accent);
+  text-decoration: underline;
 }
 
 .issuepost .issuepost-row-title {
+  display: block;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .issuepost .issuepost-row-meta {
+  display: block;
+  font-size: 12px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-who {
+  white-space: nowrap;
   font-size: 13px;
   color: var(--ip-muted);
+}
+
+.issuepost .issuepost-kind {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--ip-surface);
+  border: 1px solid var(--ip-border);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* 「◯日前」。日を越えて残っているものは赤で目に留める */
+.issuepost .issuepost-ago {
+  display: block;
+  font-size: 11px;
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-ago-old {
+  color: var(--ip-danger);
+  font-weight: 700;
+}
+
+/* 状態の色。名前ではなく語彙の性質（運営待ち・相手待ち・終わった）で分ける */
+.issuepost .issuepost-pill.issuepost-tone-us {
+  border-color: #f5d48a;
+  background: #fef3c7;
+  color: #92400e;
+  font-weight: 700;
+}
+
+.issuepost .issuepost-pill.issuepost-tone-them {
+  border-color: #b9d3f5;
+  background: #e0ecfb;
+  color: #1e4a8a;
+  font-weight: 700;
+}
+
+/* 終わったものは、完成も見送りも同じ灰色（名前では分けられないので、うまくいった色を付けない） */
+.issuepost .issuepost-pill.issuepost-tone-done {
+  border-color: var(--ip-border);
+  background: var(--ip-surface);
+  color: var(--ip-muted);
+}
+
+.issuepost .issuepost-col-status .issuepost-unread {
+  margin-left: 4px;
+}
+
+/* 終わった案件をたたんだ 1 行 */
+.issuepost .issuepost-fold td {
+  padding: 0;
+  background: var(--ip-surface);
+}
+
+.issuepost .issuepost-fold-btn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 8px;
+  border: 0;
+  background: none;
+  color: var(--ip-muted);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.issuepost .issuepost-fold-btn:hover {
+  color: var(--ip-text);
+}
+
+/* 狭い幅では「報告した人」を隠す */
+@media (max-width: 700px) {
+  .issuepost .issuepost-col-reporter {
+    display: none;
+  }
 }
 
 .issuepost .issuepost-unread {
