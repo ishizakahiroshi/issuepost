@@ -1,5 +1,7 @@
 # issuepost
 
+*[日本語版 README](README.ja.md)*
+
 One place for the issues your apps hear about.
 
 Several apps, one ledger. Each app posts what it hears — a crash it detected itself, or a
@@ -7,10 +9,17 @@ bug, request, question or note a person typed — to a single endpoint. The ledg
 all in one table, tells you who is waiting on whom, and shows you where the trouble is
 concentrated.
 
-> **Status: design written, ingest implemented.** The contract is in
-> **[docs/design.md](docs/design.md)** (written in Japanese) and the schema in **[sql/](sql/)**.
-> The ingest endpoints and their storage are implemented. The shared report window, the
-> per-app relay and notifications are designed but not implemented yet.
+> **Status: design done, nothing implemented.** The contract four applications will build
+> against is written down in **[docs/design.md](docs/design.md)** — the record, the configurable
+> vocabularies, the ingest endpoint, tokens and visibility, the screens, and how long attachments
+> live. The schema it maps to is in **[sql/](sql/)**. Read those before the code exists.
+>
+> **That design document is written in Japanese**, because the people
+> implementing against it read Japanese; an English version will follow once the design has
+> stopped moving. Its §2 carries a **Japanese / stored identifier / English** mapping table for
+> origin, kind, status, approval state, link type and the two dates — **the stored values are
+> ASCII identifiers and are never translated**, so that table is usable without reading Japanese.
+> The schema in `sql/` is likewise readable on its own.
 
 ## The problem
 
@@ -37,13 +46,9 @@ Splitting it further does not help. **One case is one thing, so it should live i
 - **Links, not copies.** A record can point at the commit that fixed it and the document that
   explains it.
 - **Failing to send is never silent.** If a report cannot reach the ledger, the app says so
-  on the spot and keeps the text on screen. It never tells the user "received" when it was dropped.
-- **One window for every app.** The report window and the list are a single component the
-  ledger hands out. Each app loads it with one line and adds a small relay of its own, so the
-  browser never holds the ledger's token and a fix to the window reaches every app at once.
-- **People hear back without setting anything up.** When a case changes, the ledger tells the
-  person who reported it (and everyone who said "same here") through a relay that finds their
-  chat address from their ID. Only people the relay cannot reach register an address, once.
+  on the spot and keeps the text on screen. It does not queue the report, and it never tells
+  the user "received" when nothing was stored. The ledger issues the case number, so a
+  failed post has no number to show.
 
 ## Ingest
 
@@ -52,9 +57,9 @@ same payload shape for every app and every kind of report.
 
 ## Status and roadmap
 
-The design has landed: see **[docs/design.md](docs/design.md)**. The ingest endpoints are in
-place; next are the shared window component, the relay that apps put in front of it, and
-notifications (design §4, §5 and §8). Issues and discussion are welcome.
+The design has landed: see **[docs/design.md](docs/design.md)**. Next is a reference
+implementation and a dashboard. Issues and discussion are welcome — the design document is
+the right thing to argue with.
 
 ## License
 
