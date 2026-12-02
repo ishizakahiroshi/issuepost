@@ -761,6 +761,40 @@ func TestComposeMessage(t *testing.T) {
 	if strings.Contains(reply.Body, "開く:") {
 		t.Error("開く先が無いのに行がある")
 	}
+	// 場所の材料が無いときは、場所の行を出さない。
+	if strings.Contains(reply.Body, "場所:") {
+		t.Errorf("場所が無いのに場所の行がある:\n%s", reply.Body)
+	}
+}
+
+// 新しい案件の知らせは、どこで起きたか（環境・画面）と種別を載せる。
+// 検知した異常の見出しは「異常を検知しました」、人の報告は「新しい報告が届きました」。
+func TestComposeNewCase(t *testing.T) {
+	label := func(id string) string { return map[string]string{"bug": "不具合", "request": "要望"}[id] }
+	detected := store.Notice{Number: "app_one-17", Source: "app_one", Title: "GET /api/v1/x 500",
+		Origin: "detected", Kind: "bug", Environment: "staging", ScreenID: "SCR-001"}
+	m := compose(detected, Event{Trigger: TriggerNewCase}, label, "")
+	if m.Subject != "[app_one-17] 異常を検知しました" {
+		t.Errorf("検知した異常の見出しが違う: %q", m.Subject)
+	}
+	for _, want := range []string{"場所: 環境 staging・画面 SCR-001", "種別: 不具合"} {
+		if !strings.Contains(m.Body, want) {
+			t.Errorf("本文に %q が無い:\n%s", want, m.Body)
+		}
+	}
+
+	human := store.Notice{Number: "app_one-18", Source: "app_one", Title: "保存できない",
+		ReporterRef: reporter, Origin: "human", Kind: "request", Environment: "staging"}
+	h := compose(human, Event{Trigger: TriggerNewCase, Actor: reporter}, label, "")
+	if h.Subject != "[app_one-18] 新しい報告が届きました" {
+		t.Errorf("人の報告の見出しが違う: %q", h.Subject)
+	}
+	if !strings.Contains(h.Body, "場所: 環境 staging") || strings.Contains(h.Body, "画面") {
+		t.Errorf("画面が無いときの場所の行が違う:\n%s", h.Body)
+	}
+	if !strings.Contains(h.Body, "種別: 要望") || strings.Contains(h.Body, reporter) {
+		t.Errorf("人の報告の本文が違う:\n%s", h.Body)
+	}
 }
 
 // 開く先は source ごとの形に番号を入れる。形が無ければ空。

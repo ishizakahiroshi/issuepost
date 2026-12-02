@@ -303,9 +303,10 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 	}
 	respond.JSON(w, httpStatus, caseResponse{Number: created.Number, Status: created.Status})
 
-	// 新しい人の報告は、運営側の部屋へ知らせる（設計文書 §8）。
+	// 新しい案件は、運営側の部屋へ知らせる（設計文書 §8）。人の報告も、検知した異常も。
 	// 既にあったものを返しただけのときは、新しく入っていないので知らせない。
-	if !created.Existed && newCase.Origin == originHuman {
+	// 検知した異常は同じ指紋なら同じ案件になるので、同じ異常が続いても知らせは 1 通で済む。
+	if !created.Existed {
 		s.dispatch(notify.Event{CaseID: created.ID, Trigger: notify.TriggerNewCase, Actor: newCase.ReporterRef})
 	}
 }

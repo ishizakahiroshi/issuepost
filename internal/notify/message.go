@@ -22,13 +22,21 @@ type message struct {
 // compose は知らせの中身を組み立てる。
 //
 // 載せるのは、番号・何が変わったか・件名・返事か理由・開く先だけ。
+// 新しい案件のときは、起きた場所（環境・画面）と種別を足す。
 // **本文・添付・ほかの人の識別子は載せない**（設計文書 §8「送る中身は最小限」）。
 // チャットのほうが、台帳より見える人が広いことがある。担当が変わったときも、
 // 誰に変わったかは書かない（担当の識別子は、受け取る人以外の人を指す）。
 func compose(n store.Notice, ev Event, label func(string) string, link string) message {
-	subject := "[" + n.Number + "] " + headline(ev)
+	subject := "[" + n.Number + "] " + headline(n, ev)
 
 	lines := []string{"件名: " + cut(n.Title, maxTitleRunes)}
+	// どこで起きたか（通知の形: どこの・何が起きた・何をすればいい・開く先）。
+	if p := place(n); p != "" {
+		lines = append(lines, "場所: "+p)
+	}
+	if ev.Trigger == TriggerNewCase && n.Kind != "" {
+		lines = append(lines, "種別: "+label(n.Kind))
+	}
 	for _, c := range ev.Changes {
 		switch c.What {
 		case TriggerStatus:
@@ -52,7 +60,22 @@ func compose(n store.Notice, ev Event, label func(string) string, link string) m
 	return message{Subject: subject, Body: strings.Join(lines, "\n")}
 }
 
-func headline(ev Event) string {
+// place は「環境 <名前>・画面 <ID>」。どちらも無ければ空。
+func place(n store.Notice) string {
+	var parts []string
+	if n.Environment != "" {
+		parts = append(parts, "環境 "+cut(n.Environment, maxTitleRunes))
+	}
+	if n.ScreenID != "" {
+		parts = append(parts, "画面 "+cut(n.ScreenID, maxTitleRunes))
+	}
+	return strings.Join(parts, "・")
+}
+
+func headline(n store.Notice, ev Event) string {
+	if ev.Trigger == TriggerNewCase && n.Origin == "detected" {
+		return "異常を検知しました"
+	}
 	what := ev.Trigger
 	if len(ev.Changes) > 0 {
 		what = ev.Changes[0].What

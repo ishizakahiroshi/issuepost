@@ -1267,7 +1267,7 @@ func TestReplyDispatchesEvent(t *testing.T) {
 	}
 }
 
-// 新しい人の報告だけを運営側の部屋へ。既にあったもの・検知した異常は知らせない。
+// 新しい案件（人の報告も、検知した異常も）を運営側の部屋へ。既にあったものは知らせない。
 func TestNewCaseDispatch(t *testing.T) {
 	h, n := newNotifyHarness(t, exampleTOML)
 	h.ledger.created = store.Created{ID: 99, Number: "app_one-99", Status: "new"}
@@ -1281,10 +1281,22 @@ func TestNewCaseDispatch(t *testing.T) {
 
 	h.ledger.created = store.Created{ID: 99, Number: "app_one-99", Status: "new", Existed: true}
 	h.post(keyAppOne, humanCase(`"legacy_ref":"1042"`))
-	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new"}
-	h.post(keyAppOne, `{"origin":"detected","kind":"bug","title":"t","body":"b","fingerprint":"`+fingerprint+`"}`)
 	if len(n.snapshot()) != 1 {
-		t.Errorf("既にあったもの・検知した異常で知らせた: %+v", n.snapshot())
+		t.Fatalf("既にあったもので知らせた: %+v", n.snapshot())
+	}
+
+	// 新しく検知した異常は知らせる。同じ指紋で既にあったもの（Existed）は知らせない。
+	detected := `{"origin":"detected","kind":"bug","title":"t","body":"b","fingerprint":"` + fingerprint + `"}`
+	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new"}
+	h.post(keyAppOne, detected)
+	evs = n.snapshot()
+	if len(evs) != 2 || evs[1].Trigger != notify.TriggerNewCase || evs[1].CaseID != 100 || evs[1].Actor != "" {
+		t.Fatalf("新しく検知した異常の知らせが違う: %+v", evs)
+	}
+	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new", Existed: true}
+	h.post(keyAppOne, detected)
+	if len(n.snapshot()) != 2 {
+		t.Errorf("同じ指紋の異常で 2 回知らせた: %+v", n.snapshot())
 	}
 }
 

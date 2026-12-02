@@ -24,10 +24,15 @@ type Notice struct {
 	Title       string
 	ReporterRef string   // 検知した異常では空
 	People      []string // 「同じです」を押した人
+	Origin      string   // human / detected
+	Kind        string
+	Environment string // 発生した環境（空のこともある）
+	ScreenID    string // 発生した画面（空のこともある）
 }
 
 const noticeSQL = `
-SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, '') FROM cases WHERE id = ?`
+SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, ''), origin, kind, environment, screen_id
+FROM cases WHERE id = ?`
 
 const noticePeopleSQL = `
 SELECT reporter_ref FROM case_people WHERE case_id = ? ORDER BY id`
@@ -36,7 +41,7 @@ SELECT reporter_ref FROM case_people WHERE case_id = ? ORDER BY id`
 func (s *Store) CaseForNotice(ctx context.Context, caseID uint64) (Notice, bool, error) {
 	var n Notice
 	err := s.db.QueryRowContext(ctx, noticeSQL, caseID).
-		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef)
+		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef, &n.Origin, &n.Kind, &n.Environment, &n.ScreenID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Notice{}, false, nil
