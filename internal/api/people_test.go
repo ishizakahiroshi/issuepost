@@ -41,6 +41,25 @@ func (f *fakeLedger) CaseExtras(_ context.Context, caseID uint64) (store.Extras,
 	return f.extras, nil
 }
 
+func (f *fakeLedger) NotifyStates(_ context.Context, ids []uint64) (map[uint64]store.NotifyState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.notifyAsked = append(f.notifyAsked, ids...)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.notifyStates, nil
+}
+
+func (f *fakeLedger) LastNotice(_ context.Context, _ uint64) (store.LastNotice, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.lastNotice == nil {
+		return store.LastNotice{}, false, f.err
+	}
+	return *f.lastNotice, true, f.err
+}
+
 func (f *fakeLedger) MarkRead(_ context.Context, filter store.Filter, _, viewer string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

@@ -28,6 +28,9 @@ type message struct {
 // 誰に変わったかは書かない（担当の識別子は、受け取る人以外の人を指す）。
 func compose(n store.Notice, ev Event, label func(string) string, link string) message {
 	subject := "[" + n.Number + "] " + headline(n, ev)
+	if ev.Resend {
+		subject += "（再送）"
+	}
 
 	lines := []string{"件名: " + cut(n.Title, maxTitleRunes)}
 	// どこで起きたか（通知の形: どこの・何が起きた・何をすればいい・開く先）。
@@ -46,6 +49,9 @@ func compose(n store.Notice, ev Event, label func(string) string, link string) m
 		case TriggerAssignee:
 			lines = append(lines, "変わったこと: 担当が変わりました")
 		}
+	}
+	if ev.Resend && n.Status != "" {
+		lines = append(lines, "いまの状態: "+label(n.Status))
 	}
 	if ev.Text != "" {
 		if ev.Trigger == TriggerReply {
@@ -77,7 +83,8 @@ func headline(n store.Notice, ev Event) string {
 		return "異常を検知しました"
 	}
 	what := ev.Trigger
-	if len(ev.Changes) > 0 {
+	// 返事と一緒に状態も変わったときは、返事のほうを見出しにする（変わったことは本文に並ぶ）。
+	if len(ev.Changes) > 0 && ev.Trigger != TriggerReply {
 		what = ev.Changes[0].What
 	}
 	switch what {

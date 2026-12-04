@@ -13,7 +13,7 @@
  * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
  * **合言葉も、人を表す欄（reporter_ref・tenant_ref・actor_ref・author_ref）も、X-Issuepost-* の見出しも、
  * ブラウザからは送らない。**中継の口がログインの状態から付け、台帳はそちらを使う（設計文書 §4・取り決め 1）。
- * 本文を組む関数（buildCasePayload・buildPatchBody・buildReplyBody・buildPeopleBody）がその決まりを持つ。
+ * 本文を組む関数（buildCasePayload・buildPatchBody・buildPeopleBody）がその決まりを持つ。
  *
  * 素の JavaScript（ES2017）。外部の依存なし・ビルドなし。**利用者の文は textContent でだけ入れる。**
  * 純粋な関数は node からも読めるように module.exports へ出す（component.test.js）。
@@ -130,22 +130,31 @@
       notifyFailed: 'この案件の知らせを送れなかったことがあります（{n} 件）',
       me: '自分',
       actionsHeading: '操作',
-      statusLabel: '状態を変える',
+      colNotify: '通知',
+      // 報告した人などへの知らせの結果（運営側だけに出す）
+      notifyStates: { sent: '送信済み', failed: '送れず', off: '受け取らない設定' },
+      notifyNever: 'まだ送っていません',
+      notifyAt: '{state}（{at}）',
+      resend: 'もう一度送る',
+      resent: 'もう一度送りました。結果は「通知」の欄に出ます。',
+      resendFailed: 'もう一度送れませんでした。',
+      statusLabel: '状態',
       approvalLabel: '承認',
       approvalNote: '理由（任意）',
       apply: '変える',
-      replyLabel: '返事を書く',
-      replySend: '返事を送る',
-      replyMissing: '返事を書いてください。',
+      // 状態と返事は 1 つの操作で送る（報告した人に届く知らせを 1 通にするため）
+      replyLabel: '返事（任意）',
+      answerSend: '送る',
+      answerMissing: '状態を変えるか、返事を書いてください。',
       assigneeLabel: '担当の識別子',
       assigneeSet: '担当にする',
       assigneeMe: '自分を担当にする',
       assigneeClear: '担当を外す',
       assigneeMissing: '担当の識別子を入れてください。',
       changed: '変えました。',
-      replied: '返事を送りました。',
+      replied: '送りました。報告した人に知らせが届きます。',
       actionFailed: '変えられませんでした。',
-      replyFailed: '返事を送れませんでした。書いた返事は残っています。',
+      replyFailed: '送れませんでした。書いた返事は残っています。',
       // 「誰待ち」の見せ方。台帳の語彙が waiting_label を返せばそちらを使う。
       waiting: { us: '運営側', them: '業務側', none: '—' },
 
@@ -211,6 +220,7 @@
         unknown_status: '状態が台帳の一覧にありません。画面を開き直してください。',
         unknown_approval_state: '承認の値が台帳の一覧にありません。画面を開き直してください。',
         hold_without_hold_state: '保留の期限は、承認を保留にするときだけ付けられます。',
+        nothing_to_resend: '送り直せる知らせがありません。',
         file_too_large: '画像が大きすぎます。',
         attachment_store_full: '画像の置き場がいっぱいです。',
         attachments_not_configured: 'この台帳は画像を受け付けない設定です。',
@@ -436,7 +446,7 @@
 
   // PATCH /v1/cases/{number} で部品が変える欄。**変えた人（actor_ref）は入れない。**
   // 中継の口が付ける X-Issuepost-Person を台帳が使う（取り決め 1）。assignee_ref は変える値そのもの（担当）。
-  const PATCH_FIELDS = ['status', 'approval_state', 'note', 'assignee_ref'];
+  const PATCH_FIELDS = ['status', 'approval_state', 'note', 'assignee_ref', 'reply'];
 
   /** PATCH の本文。決まった欄だけを写し、人を表す欄は呼ぶ側が何を渡しても入れない。 */
   function buildPatchBody(changes) {
@@ -448,12 +458,8 @@
       if (key === 'assignee_ref' && v === null) out[key] = null; // 担当を外す
       else if (typeof v === 'string') out[key] = v;
     });
+    if (src.resend === true) out.resend = true; // 最後の知らせを送り直す（ほかの欄と一緒には送らない）
     return out;
-  }
-
-  /** POST /v1/cases/{number}/replies の本文。**書いた人（author_ref）は入れない。** */
-  function buildReplyBody(text) {
-    return { body: typeof text === 'string' ? text : '' };
   }
 
   /** POST /v1/cases/{number}/people の本文。足す人は中継の口が付けるので、本文は空。 */
@@ -492,6 +498,15 @@
   function restorableChoice(value, allowed) {
     if (typeof value !== 'string' || value === '' || !Array.isArray(allowed)) return '';
     return allowed.indexOf(value) >= 0 ? value : '';
+  }
+
+  /** 知らせの結果を言葉にする。台帳が運営側にだけ返す欄なので、無ければ空。withTime なら日時も付ける。 */
+  function notifyStateText(c, t, withTime) {
+    const n = c && c.notify && typeof c.notify === 'object' ? c.notify : null;
+    if (!n || typeof n.state !== 'string') return '';
+    const state = hasOwn(t.notifyStates, n.state) ? t.notifyStates[n.state] : n.state;
+    const at = withTime ? formatDateTime(n.at) : '';
+    return at ? fmt(t.notifyAt, { state: state, at: at }) : state;
   }
 
   /** 詳細に出す「知らせを送れなかった」の 1 行。notify_failed が 1 以上のときだけ。 */
@@ -557,7 +572,7 @@
   function roleActions(roles) {
     const list = Array.isArray(roles) ? roles : [];
     const has = function (r) { return list.indexOf(r) >= 0; };
-    return { status: has('operate'), reply: has('operate'), approval: has('approve'), assign: has('assign') };
+    return { answer: has('operate'), notify: has('operate'), approval: has('approve'), assign: has('assign') };
   }
 
   /** 語彙の一覧から識別子の表示名を引く。無ければ識別子をそのまま出す。 */
@@ -809,12 +824,12 @@
     imageRejectMessage: imageRejectMessage,
     buildCasePayload: buildCasePayload,
     buildPatchBody: buildPatchBody,
-    buildReplyBody: buildReplyBody,
     buildPeopleBody: buildPeopleBody,
     draftKey: draftKey,
     isDraftEmpty: isDraftEmpty,
     draftActionOnClose: draftActionOnClose,
     restorableChoice: restorableChoice,
+    notifyStateText: notifyStateText,
     notifyFailedText: notifyFailedText,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
@@ -1677,6 +1692,10 @@
     const assigneeSel = h('select', { id: assigneeId, class: 'issuepost-input issuepost-filter-select' });
     // 表。まだのものを上に、終わったものは下の 1 行にたたむ（たたむ・開くは行を隠すだけ）。
     const rows = h('tbody', null);
+    // 通知の欄は運営側だけ。だれかが分かるまで（loadMe が終わるまで）は隠しておく。
+    const notifyTh = h('th', { scope: 'col', class: 'issuepost-col-notify', hidden: true, text: t.colNotify });
+    function showsNotify() { return roleActions(view.me && view.me.roles).notify; }
+    function columnCount() { return showsNotify() ? '8' : '7'; }
     const table = h('table', { class: 'issuepost-table' },
       h('thead', null, h('tr', null,
         h('th', { scope: 'col', class: 'issuepost-col-number', text: t.colNumber }),
@@ -1685,7 +1704,8 @@
         h('th', { scope: 'col', class: 'issuepost-col-reporter', text: t.colReporter }),
         h('th', { scope: 'col', class: 'issuepost-col-assignee', text: t.colAssignee }),
         h('th', { scope: 'col', class: 'issuepost-col-created', text: t.colCreatedDate }),
-        h('th', { scope: 'col', class: 'issuepost-col-status', text: t.colStatus }))),
+        h('th', { scope: 'col', class: 'issuepost-col-status', text: t.colStatus }),
+        notifyTh)),
       rows);
     const moreBtn = button(t.loadMore, { small: true });
     moreBtn.hidden = true;
@@ -1752,14 +1772,14 @@
         },
         h('span', { class: 'issuepost-fold-mark', 'aria-hidden': 'true', text: view.showClosed ? '▾' : '▸' }),
         h('span', { text: closedFoldLabel(view.vocab, parts.closed.length, t) }));
-        rows.appendChild(h('tr', { class: 'issuepost-fold' }, h('td', { colspan: '7' }, toggle)));
+        rows.appendChild(h('tr', { class: 'issuepost-fold' }, h('td', { colspan: columnCount() }, toggle)));
         if (view.showClosed) parts.closed.forEach(function (c) { rows.appendChild(caseRow(c, false)); });
       }
       moreBtn.hidden = !view.cursor;
     }
 
     function emptyRow(text) {
-      return h('tr', { class: 'issuepost-empty-row' }, h('td', { colspan: '7', class: 'issuepost-empty', text: text }));
+      return h('tr', { class: 'issuepost-empty-row' }, h('td', { colspan: columnCount(), class: 'issuepost-empty', text: text }));
     }
 
     function personCell(ref, person, empty) {
@@ -1810,8 +1830,16 @@
         ago ? h('span', { class: 'issuepost-ago' + (ago.old ? ' issuepost-ago-old' : ''), text: ago.text }) : null),
       h('td', { class: 'issuepost-col-status' },
         h('span', { class: 'issuepost-pill issuepost-tone-' + statusTone(vocab, c.status), text: labelFor(vocab && vocab.statuses, c.status) }),
-        view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null));
+        view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null),
+      showsNotify() ? h('td', { class: 'issuepost-col-notify issuepost-who' }, notifyMark(c, false) || t.none) : null);
       return tr;
+    }
+
+    /** 知らせの結果。送れなかったものだけ赤にする。一度も送っていなければ null。 */
+    function notifyMark(c, withTime) {
+      const text = notifyStateText(c, t, withTime);
+      if (!text) return null;
+      return h('span', { class: c.notify.state === 'failed' ? 'issuepost-notify-bad' : null, text: text });
     }
 
     async function loadPage(cursor) {
@@ -1894,8 +1922,11 @@
       const me = view.me;
       const heading = h('h3', { class: 'issuepost-detail-title', tabindex: '-1', text: c.title });
       const place = c.place && typeof c.place === 'object' ? c.place : {};
-      // 知らせを送れなかったことがあれば、状態のすぐ下に 1 行（設計文書 受入条件 24）
-      const notifyFailed = notifyFailedText(c, t);
+      // 知らせを送れなかったことがあれば、状態のすぐ下に 1 行（設計文書 受入条件 24）。
+      // 運営側には「通知」の行に結果が出るので、同じことを 2 回は出さない。
+      const seesNotify = showsNotify();
+      const mark = seesNotify ? notifyMark(c, true) : null;
+      const notifyFailed = mark ? '' : notifyFailedText(c, t);
       const statusCell = [
         labelFor(vocab && vocab.statuses, c.status),
         notifyFailed ? h('span', { class: 'issuepost-notify-failed', text: notifyFailed }) : null,
@@ -1910,6 +1941,11 @@
         [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
         [t.colCreated, formatDateTime(c.created_at) || t.none],
       ];
+      if (seesNotify) {
+        rowsDl.splice(3, 0, [t.colNotify, mark
+          ? h('div', { class: 'issuepost-inline' }, mark, button(t.resend, { small: true, onclick: function () { guard(resend(c.number)); } }))
+          : t.notifyNever]);
+      }
       if (typeof c.people === 'number' && c.people > 0) rowsDl.push([t.colPeople, String(c.people)]);
       const dl = h('dl', { class: 'issuepost-dl' }, rowsDl.map(function (r) {
         return [h('dt', { text: r[0] }), h('dd', null, r[1])];
@@ -1968,12 +2004,26 @@
       (target || heading).focus();
     }
 
+    /** 最後の知らせを送り直す。送るのは台帳の裏の流れなので、少し待ってから結果を読み直す。 */
+    async function resend(number) {
+      lockControls(d, true);
+      const res = await api('PATCH', casePath(number), { json: buildPatchBody({ resend: true }) });
+      if (res.ok) await delay(1500);
+      lockControls(d, false);
+      if (current !== d) return;
+      if (!res.ok) {
+        showMsg(detailMsg(), [t.resendFailed, errorMessage(res, t)], 'error');
+        return;
+      }
+      await reloadDetail(number, t.resent);
+    }
+
     let detailMsgArea = null;
     function detailMsg() {
       return detailMsgArea;
     }
 
-    /** 役割に応じた操作。operate = 状態と返事、approve = 承認、assign = 担当。 */
+    /** 役割に応じた操作。operate = 状態と返事（1 つの「送る」）、approve = 承認、assign = 担当。 */
     function actionSections(c) {
       const can = roleActions(view.me && view.me.roles);
       const vocab = view.vocab;
@@ -1992,14 +2042,37 @@
         await reloadDetail(c.number, t.changed, focusKey);
       }
 
-      if (can.status && vocab && Array.isArray(vocab.statuses) && vocab.statuses.length > 0) {
-        const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, vocab.statuses.map(function (s) {
-          return h('option', { value: s.id, text: labelFor(vocab.statuses, s.id), selected: s.id === c.status });
+      if (can.answer) {
+        const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
+        const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, statuses.map(function (s) {
+          return h('option', { value: s.id, text: labelFor(statuses, s.id), selected: s.id === c.status });
         }));
-        const apply = button(t.apply, { small: true, primary: true, disabled: true });
-        sel.addEventListener('change', function () { apply.disabled = sel.value === c.status; });
-        apply.addEventListener('click', function () { guard(patch({ status: sel.value }, 'status')); });
-        out.push(h('div', { class: 'issuepost-action' }, field(t.statusLabel, sel), apply));
+        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4' });
+        const send = button(t.answerSend, { small: true, primary: true });
+        send.addEventListener('click', function () {
+          guard((async function () {
+            const changes = {};
+            if (statuses.length > 0 && sel.value !== c.status) changes.status = sel.value;
+            if (text.value.trim() !== '') changes.reply = text.value;
+            if (!hasOwn(changes, 'status') && !hasOwn(changes, 'reply')) {
+              showMsg(detailMsg(), t.answerMissing, 'error');
+              text.focus();
+              return;
+            }
+            lockControls(d, true);
+            const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
+            lockControls(d, false);
+            if (current !== d) return;
+            if (!res.ok) {
+              // 書いた返事は欄に残したまま
+              showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
+              return;
+            }
+            await reloadDetail(c.number, t.replied, 'status');
+          })());
+        });
+        out.push(h('div', { class: 'issuepost-action' },
+          statuses.length > 0 ? field(t.statusLabel, sel) : null, field(t.replyLabel, text), send));
       }
 
       if (can.approval && kindNeedsApproval(vocab, c.kind) && Array.isArray(vocab.approval_states) && vocab.approval_states.length > 0) {
@@ -2039,31 +2112,6 @@
         out.push(h('div', { class: 'issuepost-action' }, field(t.assigneeLabel, input), h('div', { class: 'issuepost-inline' }, buttons)));
       }
 
-      if (can.reply) {
-        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', 'data-focus-key': 'reply' });
-        const sendReply = button(t.replySend, { small: true, primary: true });
-        sendReply.addEventListener('click', function () {
-          guard((async function () {
-            const v = text.value;
-            if (v.trim() === '') {
-              showMsg(detailMsg(), t.replyMissing, 'error');
-              text.focus();
-              return;
-            }
-            lockControls(d, true);
-            const res = await api('POST', casePath(c.number, 'replies'), { json: buildReplyBody(v) });
-            lockControls(d, false);
-            if (current !== d) return;
-            if (!res.ok) {
-              // 書いた返事は欄に残したまま
-              showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
-              return;
-            }
-            await reloadDetail(c.number, t.replied, 'reply');
-          })());
-        });
-        out.push(h('div', { class: 'issuepost-action' }, field(t.replyLabel, text), sendReply));
-      }
       return out;
     }
 
@@ -2078,6 +2126,7 @@
       view.me = all[1];
       if (all[2] && Array.isArray(all[2].numbers)) view.unread = new Set(all[2].numbers);
       filterMine.disabled = !(view.me && view.me.person);
+      notifyTh.hidden = !showsNotify();
       return loadPage('');
     });
   }

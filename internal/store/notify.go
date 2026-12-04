@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Notice は知らせを組み立てるのに要る、案件の最小限の中身。
@@ -28,10 +29,11 @@ type Notice struct {
 	Kind        string
 	Environment string // 発生した環境（空のこともある）
 	ScreenID    string // 発生した画面（空のこともある）
+	Status      string // いまの状態（送り直すときに載せる）
 }
 
 const noticeSQL = `
-SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, ''), origin, kind, environment, screen_id
+SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, ''), origin, kind, environment, screen_id, status
 FROM cases WHERE id = ?`
 
 const noticePeopleSQL = `
@@ -41,7 +43,7 @@ SELECT reporter_ref FROM case_people WHERE case_id = ? ORDER BY id`
 func (s *Store) CaseForNotice(ctx context.Context, caseID uint64) (Notice, bool, error) {
 	var n Notice
 	err := s.db.QueryRowContext(ctx, noticeSQL, caseID).
-		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef, &n.Origin, &n.Kind, &n.Environment, &n.ScreenID)
+		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef, &n.Origin, &n.Kind, &n.Environment, &n.ScreenID, &n.Status)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Notice{}, false, nil
@@ -122,4 +124,111 @@ func nullIfZero(v uint64) any {
 		return nil
 	}
 	return v
+}
+
+// 案件ごとの、人あての知らせの結果。運営側の画面に出す。
+const (
+	NotifySent   = "sent"   // 全員に届いた（受け取らない設定の人は除く）
+	NotifyFailed = "failed" // 届いていない人がいる
+	NotifyOff    = "off"    // 全員が受け取らない設定
+)
+
+// NotifyState は案件 1 件の、人あての知らせの結果と、最後に送った日時。
+type NotifyState struct {
+	State string
+	At    time.Time
+}
+
+// notifyStatesSQL は、人ごとの最新の 1 行だけを引く。
+//
+// 同じ人に後の知らせが届いていれば、前の失敗は数えない（知らせには案件を開く先が載るので、
+// 1 通届けばいまの状態まで読める）。運営側の部屋あて（person_ref が NULL）は含めない。
+const notifyStatesSQL = `
+SELECT d.case_id, d.result, d.attempted_at FROM notify_deliveries d
+ WHERE d.person_ref IS NOT NULL AND d.case_id IN (%s)
+   AND NOT EXISTS (
+     SELECT 1 FROM notify_deliveries o
+      WHERE o.case_id = d.case_id AND o.person_ref = d.person_ref AND o.id > d.id)`
+
+// NotifyStates は案件ごとの知らせの結果を返す。一度も知らせていない案件は入らない。
+func (s *Store) NotifyStates(ctx context.Context, ids []uint64) (map[uint64]NotifyState, error) {
+	out := map[uint64]NotifyState{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(notifyStatesSQL, placeholders(len(ids))), args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: 知らせの結果を引けない")
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			id     uint64
+			result string
+			at     time.Time
+		)
+		if err := rows.Scan(&id, &result, &at); err != nil {
+			return nil, fmt.Errorf("store: 知らせの結果を読めない")
+		}
+		out[id] = out[id].with(result, at)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 知らせの結果を読み切れない")
+	}
+	return out, nil
+}
+
+// with は 1 人ぶんの結果を足す。届いていない人が 1 人でもいれば failed。
+func (n NotifyState) with(result string, at time.Time) NotifyState {
+	state := NotifyFailed
+	switch result {
+	case "ok":
+		state = NotifySent
+	case "skipped_disabled":
+		state = NotifyOff
+	}
+	rank := map[string]int{"": 0, NotifyOff: 1, NotifySent: 2, NotifyFailed: 3}
+	if rank[state] > rank[n.State] {
+		n.State = state
+	}
+	if at.After(n.At) {
+		n.At = at
+	}
+	return n
+}
+
+// LastNotice は、その案件で最後に人へ知らせた出来事。送り直すのに使う。
+type LastNotice struct {
+	Trigger   string
+	TriggerID uint64
+	// Text は返事の本文か、変更の理由。
+	Text string
+}
+
+const lastNoticeSQL = `
+SELECT d.trigger_type, COALESCE(d.trigger_id, 0),
+       COALESCE(
+         CASE WHEN d.trigger_type = 'reply'
+              THEN (SELECT r.body FROM case_replies r WHERE r.id = d.trigger_id AND r.case_id = d.case_id)
+              ELSE (SELECT e.note FROM case_events e WHERE e.id = d.trigger_id AND e.case_id = d.case_id)
+         END, '')
+  FROM notify_deliveries d
+ WHERE d.case_id = ? AND d.person_ref IS NOT NULL
+ ORDER BY d.id DESC LIMIT 1`
+
+// LastNotice は最後に人へ知らせた出来事を引く。無ければ found=false。
+func (s *Store) LastNotice(ctx context.Context, caseID uint64) (LastNotice, bool, error) {
+	var n LastNotice
+	err := s.db.QueryRowContext(ctx, lastNoticeSQL, caseID).Scan(&n.Trigger, &n.TriggerID, &n.Text)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return LastNotice{}, false, nil
+	case err != nil:
+		return LastNotice{}, false, fmt.Errorf("store: 最後の知らせを引けない")
+	}
+	return n, true, nil
 }

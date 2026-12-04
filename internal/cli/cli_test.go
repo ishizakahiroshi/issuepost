@@ -238,17 +238,14 @@ func TestSetWithReply(t *testing.T) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.requests) != 2 {
+	// 状態と返事は 1 回で送る（分けると、報告した人に知らせが 2 通届く）。
+	if len(l.requests) != 1 {
 		t.Fatalf("要求の数が違う: %+v", l.requests)
 	}
 	p := l.requests[0]
-	if p.Method != http.MethodPatch || p.Body["status"] != "done" || p.Body["actor_ref"] != "u-9001" {
-		t.Errorf("状態の変更が違う: %+v", p)
-	}
-	r := l.requests[1]
-	if r.Path != "/v1/cases/app_one-12/replies" || r.Body["body"] != "直りました。\n確認してください。" ||
-		r.Body["author_ref"] != "u-9001" {
-		t.Errorf("返事が違う: %+v", r)
+	if p.Method != http.MethodPatch || p.Body["status"] != "done" || p.Body["actor_ref"] != "u-9001" ||
+		p.Body["reply"] != "直りました。\n確認してください。" {
+		t.Errorf("送った中身が違う: %+v", p)
 	}
 	if !strings.Contains(out, "返事を足しました") {
 		t.Errorf("出力が違う: %s", out)

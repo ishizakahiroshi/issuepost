@@ -60,6 +60,34 @@ type caseItem struct {
 	// Locked は、見ている人がこの案件の詳細を開けない（「関わった案件だけ」の範囲で、
 	// 関わっていない）ことを表す。部品は押せない行にして、開けない理由を添える。
 	Locked bool `json:"locked,omitempty"`
+	// Notify は、報告した人などへの知らせの結果。**運営側（operate の役割か、身元の無い呼び出し）
+	// にだけ付ける。**一度も知らせていなければ付けない。
+	Notify *deliveryView `json:"notify,omitempty"`
+}
+
+// deliveryView は知らせの結果と、最後に送った日時。
+type deliveryView struct {
+	State string    `json:"state"` // sent / failed / off
+	At    time.Time `json:"at"`
+}
+
+// seesNotify は、この呼び出しに知らせの結果を見せてよいかを返す。
+func (c *caller) seesNotify() bool { return !c.id.present || c.id.has(RoleOperate) }
+
+// notifyViews は案件ごとの知らせの結果を引く。見せない呼び出しでは引かない。
+func (s *Server) notifyViews(ctx context.Context, c *caller, ids []uint64) (map[uint64]*deliveryView, error) {
+	if !c.seesNotify() || len(ids) == 0 {
+		return nil, nil
+	}
+	states, err := s.ledger.NotifyStates(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uint64]*deliveryView, len(states))
+	for id, st := range states {
+		out[id] = &deliveryView{State: st.State, At: st.At.UTC()}
+	}
+	return out, nil
 }
 
 // caseList は一覧の応答。
@@ -144,9 +172,22 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ids := make([]uint64, 0, len(cases))
+	for _, kase := range cases {
+		ids = append(ids, kase.ID)
+	}
+	notified, err := s.notifyViews(r.Context(), c, ids)
+	if err != nil {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
+
 	out := caseList{Cases: make([]caseItem, 0, len(cases))}
 	for _, kase := range cases {
-		out.Cases = append(out.Cases, c.listItem(kase, involved == nil || involved[kase.ID]))
+		item := c.listItem(kase, involved == nil || involved[kase.ID])
+		item.Notify = notified[kase.ID]
+		out.Cases = append(out.Cases, item)
 	}
 	// 返した件数が上限と同じときだけ、続きの目印を付ける。
 	// 少なければそこで終わりなので、空振りの 1 回を呼ぶ側にさせない。
@@ -197,7 +238,14 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 		return
 	}
+	notified, err := s.notifyViews(r.Context(), caller, []uint64{c.ID})
+	if err != nil {
+		s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	}
 	d := toDetail(c, extras)
+	d.Notify = notified[c.ID]
 	if caller.involvedOnly() && !caller.isReporter(c) {
 		// 「同じです」を押した人にも、報告した人の識別子は見せない。
 		d.ReporterRef = ""

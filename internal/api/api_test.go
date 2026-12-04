@@ -70,6 +70,11 @@ type fakeLedger struct {
 	extras      store.Extras
 	extrasFor   uint64
 
+	// 知らせの結果と、最後に知らせた出来事（無ければ nil）。
+	notifyAsked  []uint64
+	notifyStates map[uint64]store.NotifyState
+	lastNotice   *store.LastNotice
+
 	// 「関わった案件だけ」の側。case_people にいる案件の id。
 	involved map[uint64]bool
 

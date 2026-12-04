@@ -71,7 +71,7 @@
   var cases = [
     { number: 'app_one-15', kind: 'bug', status: 'investigated', approval_state: 'not_required', title: '書き出したファイルの日付が 1 日ずれる',
       body: '月の最後の日に書き出すと、ファイルの中の日付が翌月 1 日になる。', reporter_ref: 'u-1001', assignee_ref: 'u-3001',
-      place: { screen_id: 'monthly-sheet', feature_id: 'export', environment: 'staging', version: '1.4.0' }, created_at: ago(30), people: ['u-2002'],
+      place: { screen_id: 'monthly-sheet', feature_id: 'export', environment: 'staging', version: '1.4.0' }, created_at: ago(30), people: ['u-2002'], notify: { state: 'sent', at: ago(20) },
       replies: [{ id: '1', body: '再現しました。月末の扱いを直します。確認のため、使っている画面の版を教えてください。', author_ref: 'u-3001', replied_at: ago(2) }],
       attachments: [] },
     { number: 'app_one-14', kind: 'question', status: 'done', approval_state: 'not_required', title: '集計の対象に休日は入りますか',
@@ -83,7 +83,7 @@
       place: { screen_id: 'monthly-sheet', environment: 'staging', version: '1.4.0' }, created_at: ago(50), people: [], replies: [], attachments: [] },
     { number: 'app_one-12', kind: 'bug', status: 'in_progress', approval_state: 'not_required', title: '保存を押すと先頭に戻り、何も保存されない',
       body: '月次シートで保存を押すと、ページの先頭に戻る。\n入力した値は消えている。', reporter_ref: 'u-1001', assignee_ref: 'u-3001',
-      place: { screen_id: 'monthly-sheet', feature_id: 'save', environment: 'staging', version: '1.3.9' }, created_at: ago(120), people: ['u-2002', 'u-4004'], notify_failed: 1,
+      place: { screen_id: 'monthly-sheet', feature_id: 'save', environment: 'staging', version: '1.3.9' }, created_at: ago(120), people: ['u-2002', 'u-4004'], notify_failed: 1, notify: { state: 'failed', at: ago(5) },
       replies: [{ id: '3', body: '原因が分かりました。次の版で直します。', author_ref: 'u-3001', replied_at: ago(5) }],
       attachments: [{ id: '1', filename: 'screen-before-save.png', mime: 'image/png', size_bytes: 248311 }] },
     { number: 'app_one-11', kind: 'note', status: 'wont_do', approval_state: 'not_required', title: '色を少し明るくしたい',
@@ -108,6 +108,7 @@
       created_at: c.created_at, updated_at: c.created_at, people: c.people.length
     };
     if (c.assignee_ref) out.assignee_ref = c.assignee_ref;
+    if (c.notify && hasRole('operate')) out.notify = c.notify;
     if (full) {
       out.body = c.body;
       // replies と attachments は取り決め 2 の形に無い足し（部品は在れば詳細に出す）
@@ -235,13 +236,25 @@
 
     if (sub === '' && method === 'GET') return json(200, item(target, true));
     if (sub === '' && method === 'PATCH') {
-      if (unknownKeys(data, ['status', 'approval_state', 'promised_due', 'hold_until', 'actor_ref', 'note', 'assignee_ref']).length) return fail(400, 'invalid_request');
-      if (data.status !== undefined && !hasRole('operate')) return fail(403, 'missing_role');
+      if (unknownKeys(data, ['status', 'approval_state', 'promised_due', 'hold_until', 'actor_ref', 'note', 'assignee_ref', 'reply', 'resend']).length) return fail(400, 'invalid_request');
+      if (data.resend === true) {
+        if (!hasRole('operate')) return fail(403, 'missing_role');
+        if (!target.notify) return fail(409, 'nothing_to_resend');
+        target.notify = { state: 'sent', at: new Date().toISOString() };
+        target.notify_failed = 0;
+        return json(200, item(target, true));
+      }
+      if ((data.status !== undefined || data.reply !== undefined) && !hasRole('operate')) return fail(403, 'missing_role');
       if (data.approval_state !== undefined && !hasRole('approve')) return fail(403, 'missing_role');
       if (data.assignee_ref !== undefined && !hasRole('assign')) return fail(403, 'missing_role');
       if (data.status !== undefined) target.status = data.status;
       if (data.approval_state !== undefined) target.approval_state = data.approval_state;
       if (data.assignee_ref !== undefined) target.assignee_ref = data.assignee_ref || '';
+      if (data.reply !== undefined) {
+        replySeq += 1;
+        target.replies.push({ id: String(100 + replySeq), body: data.reply, author_ref: ME.person, replied_at: new Date().toISOString() });
+      }
+      target.notify = { state: 'sent', at: new Date().toISOString() };
       return json(200, item(target, true));
     }
     if (sub === 'people' && method === 'POST') {
@@ -336,7 +349,7 @@
     <h2>この見本について</h2>
     <p>部品（報告の窓・一覧と詳細・知らせの受け取り・未読の数）を、合成データだけで触れる見本です。window.fetch をこのページの中の作り物の台帳に差し替えているので、どこへも通信しません。</p>
     <p>見ている人は u-1001（tenant_a）。窓では、画像の貼り付け（Ctrl+V）・ドラッグ・押して選ぶ・この画面を撮る、を試せます。</p>
-    <p>書きかけのまま × や Esc で閉じても、同じ画面で開き直すと戻ります。消えるのは、送って受け付けられたときと「やめる」を押したときだけです。app_one-12 の詳細には「知らせを送れなかったことがあります」の 1 行が出ます。</p>
+    <p>書きかけのまま × や Esc で閉じても、同じ画面で開き直すと戻ります。消えるのは、送って受け付けられたときと「やめる」を押したときだけです。app_one-12 の一覧と詳細には、知らせの「送れず」と「もう一度送る」が出ます（operate の役割があるとき）。</p>
   </section>
 
   <section class="demo-card">

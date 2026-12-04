@@ -172,10 +172,11 @@ test('どの本文にも actor_ref・author_ref・reporter_ref・tenant_ref が�
     { approval_state: 'approved', note: '理由' },
     { assignee_ref: 'u-1002' },
     { assignee_ref: null },
+    { status: 'done', reply: '返事です' },
+    { resend: true },
     { status: 'done', actor_ref: 'u-1001', author_ref: 'u-1001', reporter_ref: 'u-1001', tenant_ref: 'tenant_a' },
   ];
   for (const ch of patches) assertNoPersonFields(c.buildPatchBody(ch), 'PATCH ' + JSON.stringify(ch));
-  assertNoPersonFields(c.buildReplyBody('返事です'), 'POST replies');
   assertNoPersonFields(c.buildPeopleBody(), 'POST people');
 });
 
@@ -187,8 +188,10 @@ test('buildPatchBody は決まった欄だけを写す', () => {
   assert.deepEqual(c.buildPatchBody({ assignee_ref: null }), { assignee_ref: null });
   assert.deepEqual(c.buildPatchBody({ status: null, hold_until: '2026-12-31' }), {});
   assert.deepEqual(c.buildPatchBody(null), {});
-  assert.deepEqual(c.buildReplyBody('ありがとうございます'), { body: 'ありがとうございます' });
-  assert.deepEqual(c.buildReplyBody(undefined), { body: '' });
+  // 状態と返事は 1 回で送る（知らせが 1 通になる）
+  assert.deepEqual(c.buildPatchBody({ status: 'done', reply: 'ありがとうございます' }), { status: 'done', reply: 'ありがとうございます' });
+  assert.deepEqual(c.buildPatchBody({ resend: true }), { resend: true });
+  assert.deepEqual(c.buildPatchBody({ resend: 'yes' }), {});
   assert.deepEqual(c.buildPeopleBody(), {});
 });
 
@@ -328,12 +331,22 @@ test('isEditableTarget は文字を打てる欄だけ', () => {
   assert.equal(c.isEditableTarget(null), false);
 });
 
+test('notifyStateText は知らせの結果を言葉にする。欄が無ければ空', () => {
+  const at = '2026-12-04T05:40:33Z';
+  assert.equal(c.notifyStateText({ notify: { state: 'sent', at } }, t, false), '送信済み');
+  assert.equal(c.notifyStateText({ notify: { state: 'failed', at } }, t, false), '送れず');
+  assert.equal(c.notifyStateText({ notify: { state: 'sent', at } }, t, true), '送信済み（' + c.formatDateTime(at) + '）');
+  assert.equal(c.notifyStateText({ notify: { state: 'other', at } }, t, false), 'other');
+  assert.equal(c.notifyStateText({}, t, true), '');
+  assert.equal(c.notifyStateText(null, t, true), '');
+});
+
 test('roleActions は operate・approve・assign から操作を決める', () => {
-  assert.deepEqual(c.roleActions(['operate']), { status: true, reply: true, approval: false, assign: false });
-  assert.deepEqual(c.roleActions(['approve', 'assign']), { status: false, reply: false, approval: true, assign: true });
-  assert.deepEqual(c.roleActions([]), { status: false, reply: false, approval: false, assign: false });
-  assert.deepEqual(c.roleActions(null), { status: false, reply: false, approval: false, assign: false });
-  assert.deepEqual(c.roleActions('operate'), { status: false, reply: false, approval: false, assign: false });
+  assert.deepEqual(c.roleActions(['operate']), { answer: true, notify: true, approval: false, assign: false });
+  assert.deepEqual(c.roleActions(['approve', 'assign']), { answer: false, notify: false, approval: true, assign: true });
+  assert.deepEqual(c.roleActions([]), { answer: false, notify: false, approval: false, assign: false });
+  assert.deepEqual(c.roleActions(null), { answer: false, notify: false, approval: false, assign: false });
+  assert.deepEqual(c.roleActions('operate'), { answer: false, notify: false, approval: false, assign: false });
 });
 
 test('labelFor・waitingLabel・kindNeedsApproval は語彙を引き、無ければ識別子を出す', () => {

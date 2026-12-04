@@ -394,19 +394,18 @@ func (c *client) set(number, status, as string) int {
 	}
 
 	path := "/v1/cases/" + url.PathEscape(number)
-	st, body, err := c.call(http.MethodPatch, path, map[string]string{"status": status, "actor_ref": as})
+	// 状態と返事を 1 回で送る。分けると、報告した人に知らせが 2 通届く。
+	changes := map[string]string{"status": status, "actor_ref": as}
+	if reply != "" {
+		changes["reply"] = reply
+	}
+	st, body, err := c.call(http.MethodPatch, path, changes)
 	if err != nil || st != http.StatusOK {
-		return c.fail("状態を変えられない", st, body, err)
+		return c.fail("状態を変えられない（返事も足していません）", st, body, err)
 	}
 	fmt.Fprintf(c.sys.Out, "%s の状態を %s にしました\n", number, status)
-
-	if reply == "" {
-		return exitOK
+	if reply != "" {
+		fmt.Fprintf(c.sys.Out, "%s に返事を足しました\n", number)
 	}
-	st, body, err = c.call(http.MethodPost, path+"/replies", map[string]string{"body": reply, "author_ref": as})
-	if err != nil || st != http.StatusCreated {
-		return c.fail("返事を足せない（状態は変わっています）", st, body, err)
-	}
-	fmt.Fprintf(c.sys.Out, "%s に返事を足しました\n", number)
 	return exitOK
 }

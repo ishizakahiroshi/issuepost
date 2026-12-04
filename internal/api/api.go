@@ -60,6 +60,8 @@ const (
 	// errHoldWithoutHoldState は、保留の解除期限を承認が保留でない案件へ付けようとした。
 	// **期限だけが残ると、解除する相手のいない期限になる**（設計文書 §2）。
 	errHoldWithoutHoldState respond.Code = "hold_without_hold_state"
+	// errNothingToResend は、一度も知らせていない案件の知らせを送り直そうとした。
+	errNothingToResend respond.Code = "nothing_to_resend"
 
 	// errOutOfScope は合言葉の範囲の外。受け口はその外を書かないし返さない。
 	errOutOfScope respond.Code = "out_of_scope"
@@ -107,6 +109,9 @@ type Ledger interface {
 	GetCase(ctx context.Context, f store.Filter, number string) (store.Case, bool, error)
 	// CaseExtras は 1 件の詳細に付けるもの。**範囲を確かめて引いた案件の id だけを渡す。**
 	CaseExtras(ctx context.Context, caseID uint64) (store.Extras, error)
+	// NotifyStates と LastNotice も同じ。範囲を確かめて引いた案件の id だけを渡す。
+	NotifyStates(ctx context.Context, ids []uint64) (map[uint64]store.NotifyState, error)
+	LastNotice(ctx context.Context, caseID uint64) (store.LastNotice, bool, error)
 	UpdateCase(ctx context.Context, f store.Filter, number string, ch store.Changes) (store.Case, []store.AppliedEvent, bool, error)
 	AddPerson(ctx context.Context, f store.Filter, number, reporterRef string) (added, found bool, err error)
 	AddReply(ctx context.Context, f store.Filter, number, body, authorRef string) (id, caseID uint64, found bool, err error)

@@ -24,6 +24,8 @@ type Changes struct {
 	HoldUntil     *string // "" なら空にする
 	// Assignee は担当。"" なら担当を外す。
 	Assignee *string
+	// Reply は、この変更と一緒に足す返事の本文。書いた人は ActorRef。
+	Reply *string
 
 	// Terminal は、変更後の状態が終端かどうか。Status が nil なら nil。
 	//
@@ -41,7 +43,7 @@ type Changes struct {
 // Empty は変えるものが 1 つも無いかを返す。
 func (c Changes) Empty() bool {
 	return c.Status == nil && c.ApprovalState == nil && c.PromisedDue == nil && c.HoldUntil == nil &&
-		c.Assignee == nil
+		c.Assignee == nil && c.Reply == nil
 }
 
 // 経緯の行の種類。設計が決めた値で、組織ごとに変わらない（スキーマ側も ENUM）。
@@ -49,12 +51,14 @@ const (
 	EventStatus   = "status"
 	EventApproval = "approval"
 	EventAssignee = "assignee"
+	// EventReply は case_events の行ではなく、一緒に足した返事（case_replies の行）。
+	EventReply = "reply"
 )
 
 // AppliedEvent は、変更で残した経緯の 1 行。知らせを送るのに使う。
 type AppliedEvent struct {
 	ID   uint64
-	Type string // EventStatus / EventApproval / EventAssignee
+	Type string // EventStatus / EventApproval / EventAssignee / EventReply
 	From string // 前の値。担当がいなかったときは空
 	To   string // 後の値。担当を外したときは空
 }
@@ -166,6 +170,19 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 			return Case{}, nil, false, fmt.Errorf("store: 残した経緯の id を読めない")
 		}
 		e.ID = uint64(n)
+	}
+	// 返事は状態の変更と同じトランザクションで足す。片方だけ残って、もう一度押した人が
+	// 同じ返事を 2 回書くことが無いように。
+	if ch.Reply != nil {
+		res, err := tx.ExecContext(ctx, insertReplySQL, id, *ch.Reply, ch.ActorRef)
+		if err != nil {
+			return Case{}, nil, false, fmt.Errorf("store: 返事を足せない")
+		}
+		n, err := res.LastInsertId()
+		if err != nil {
+			return Case{}, nil, false, fmt.Errorf("store: 足した返事の id を読めない")
+		}
+		events = append(events, AppliedEvent{ID: uint64(n), Type: EventReply})
 	}
 
 	got, found, err := getCase(ctx, tx, f, number)

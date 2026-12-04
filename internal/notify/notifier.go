@@ -91,6 +91,7 @@ type Event struct {
 	CaseID uint64
 	// Trigger は何が起きたか。1 回の変更で状態と承認が同時に変わったときは、
 	// 先に変わったもの（状態 → 承認 → 担当の順）を入れ、Changes に全部を並べる。
+	// 返事を一緒に足したときは reply を入れ、変わったものも Changes に並べて 1 通で送る。
 	Trigger   string
 	TriggerID uint64 // case_events か case_replies の行。new_case は 0
 	// Actor は変えた人。**この人には送らない。**
@@ -98,6 +99,8 @@ type Event struct {
 	Changes []Change
 	// Text は返事の本文か、変更の理由。どちらも長ければ切って載せる。
 	Text string
+	// Resend は人が押した送り直し。変わった中身の代わりに、いまの状態を載せる。
+	Resend bool
 }
 
 // Notifier は知らせを送る。

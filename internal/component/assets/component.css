@@ -802,6 +802,12 @@
   color: var(--ip-muted);
 }
 
+/* 通知の欄。送れなかったものだけ赤で目に留める */
+.issuepost .issuepost-notify-bad {
+  color: var(--ip-danger);
+  font-weight: 700;
+}
+
 .issuepost .issuepost-col-status .issuepost-unread {
   margin-left: 4px;
 }
@@ -830,9 +836,10 @@
   color: var(--ip-text);
 }
 
-/* 狭い幅では「報告した人」を隠す */
+/* 狭い幅では「報告した人」と「通知」を隠す（どちらも詳細に出る） */
 @media (max-width: 700px) {
-  .issuepost .issuepost-col-reporter {
+  .issuepost .issuepost-col-reporter,
+  .issuepost .issuepost-col-notify {
     display: none;
   }
 }
