@@ -212,6 +212,13 @@ env = "本番"
 url = "https://chat.example.com/api/webhook/room-token"
 enabled = true
 
+# 部屋あての知らせにだけ足す、アプリごとの呼び名と開く先。どちらも省ける。
+# 件名は「[呼び名 番号] …」になる。人あての知らせは変わらない。
+[[notify.operator_room.sources]]
+source = "app_one"
+name = "App One"
+open_template = "https://app-one.example.com/kaizen#{number}"
+
 # 知らせに載せる「開く先」。アプリ（source）ごとに 1 つ。{number} が案件番号になる。
 # 書かなければ、そのアプリの知らせには開く先を載せない。
 [[notify.case_urls]]

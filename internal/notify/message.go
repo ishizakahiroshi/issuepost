@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -64,6 +65,19 @@ func compose(n store.Notice, ev Event, label func(string) string, link string) m
 		lines = append(lines, "開く: "+link)
 	}
 	return message{Subject: subject, Body: strings.Join(lines, "\n")}
+}
+
+// forRoom は運営の部屋あての中身にする。アプリの呼び名を番号の前に置き、
+// 部屋の形があれば「開く先」をそれにする。どちらも無ければ人あてと同じ。
+func forRoom(n store.Notice, ev Event, label func(string) string, link string, src RoomSource) message {
+	if src.OpenTemplate != "" {
+		link = strings.ReplaceAll(src.OpenTemplate, numberPlaceholder, url.PathEscape(n.Number))
+	}
+	msg := compose(n, ev, label, link)
+	if src.Name != "" {
+		msg.Subject = "[" + src.Name + " " + strings.TrimPrefix(msg.Subject, "[")
+	}
+	return msg
 }
 
 // place は「環境 <名前>・画面 <ID>」。どちらも無ければ空。

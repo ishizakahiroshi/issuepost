@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -100,6 +101,19 @@ type Room struct {
 	// false にすると、URL を残したまま止められる。止めるために URL を消すと、
 	// 送り直すときに宛先を探し直すことになる。
 	Enabled *bool `toml:"enabled"`
+	// Sources は、この部屋あての知らせにだけ足すアプリごとの表示。書かなくてよい。
+	// 人あての知らせは変えない（運営の中の呼び名を、利用者へ出さないため）。
+	Sources []RoomSource `toml:"sources"`
+}
+
+// RoomSource は部屋あての知らせでの、アプリ 1 つぶんの表示。
+type RoomSource struct {
+	Source string `toml:"source"`
+	// Name は件名の番号の前に置くアプリの呼び名。
+	Name string `toml:"name"`
+	// OpenTemplate は「開く先」の形。{number} が案件番号に置き換わる。
+	// 書かなければ case_urls の形を使う。
+	OpenTemplate string `toml:"open_template"`
 }
 
 // On は、この部屋へ送るかどうか。URL があり、止める設定が無いときだけ送る。
@@ -145,7 +159,50 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if err := c.validateRoomSources(); err != nil {
+		return err
+	}
 	return c.validateCaseURLs()
+}
+
+func (c *Config) validateRoomSources() error {
+	seen := make(map[string]bool, len(c.OperatorRoom.Sources))
+	for i, s := range c.OperatorRoom.Sources {
+		if strings.TrimSpace(s.Source) == "" {
+			return fmt.Errorf("notify.operator_room.sources[%d].source が空", i)
+		}
+		if seen[s.Source] {
+			return fmt.Errorf("notify.operator_room.sources[%d].source が重複している: %s", i, s.Source)
+		}
+		seen[s.Source] = true
+		if utf8.RuneCountInString(s.Name) > maxRoomNameRunes || strings.ContainsAny(s.Name, "\r\n[]") {
+			return fmt.Errorf("notify.operator_room.sources[%d].name は %d 文字までで、改行と [ ] は使えない", i, maxRoomNameRunes)
+		}
+		if s.OpenTemplate != "" && !validOpenTemplate(s.OpenTemplate) {
+			return fmt.Errorf("notify.operator_room.sources[%d].open_template は %s を含む http(s) の URL にする", i, numberPlaceholder)
+		}
+	}
+	return nil
+}
+
+const maxRoomNameRunes = 40
+
+func validOpenTemplate(t string) bool {
+	if !strings.Contains(t, numberPlaceholder) {
+		return false
+	}
+	parsed, err := url.Parse(strings.ReplaceAll(t, numberPlaceholder, "app-1"))
+	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != ""
+}
+
+// forSource は、部屋あての知らせでのアプリの表示を返す。設定に無ければ空の値。
+func (r Room) forSource(source string) RoomSource {
+	for _, s := range r.Sources {
+		if s.Source == source {
+			return s
+		}
+	}
+	return RoomSource{}
 }
 
 func (c *Config) validateEndpointRules() error {

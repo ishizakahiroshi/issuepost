@@ -212,10 +212,12 @@ func (n *Notifier) deliver(ev Event) {
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "case_unreadable"))
 		return
 	}
-	msg := compose(notice, ev, n.label, n.cfg.CaseURL(notice.Source, notice.Number))
+	link := n.cfg.CaseURL(notice.Source, notice.Number)
+	msg := compose(notice, ev, n.label, link)
 
 	if ev.Trigger == TriggerNewCase {
-		n.toOperatorRoom(ctx, ev, notice, msg)
+		room := forRoom(notice, ev, n.label, link, n.cfg.OperatorRoom.forSource(notice.Source))
+		n.toOperatorRoom(ctx, ev, notice, room)
 		return
 	}
 
