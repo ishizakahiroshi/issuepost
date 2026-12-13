@@ -32,6 +32,8 @@ const (
 	ResultNotAllowed = "not_allowed"
 	// ResultNoEndpoint は、試しに送ろうとしたが受け取り先が登録されていない。
 	ResultNoEndpoint = "no_endpoint"
+	// ResultNotAttempted は、送信待ちの列が満杯で送信処理を試行できなかった。
+	ResultNotAttempted = "not_attempted"
 )
 
 // 届け方。notify_deliveries.route に入る。
@@ -103,6 +105,15 @@ type Event struct {
 	Resend bool
 }
 
+// droppedEvent は、列が満杯で送信を試行できなかった出来事の最小限の記録。
+// 本文は持たない（メモリと閲覧範囲を広げない）。
+type droppedEvent struct {
+	CaseID    uint64
+	Trigger   string
+	TriggerID uint64
+	Route     string
+}
+
 // Notifier は知らせを送る。
 type Notifier struct {
 	cfg    *Config
@@ -111,6 +122,7 @@ type Notifier struct {
 	logger *oplog.Logger
 	client *http.Client
 	queue  chan Event
+	drops  chan droppedEvent
 	start  sync.Once
 	wg     sync.WaitGroup
 }
@@ -142,6 +154,7 @@ func New(cfg *Config, st Store, label func(string) string, logger *oplog.Logger,
 			},
 		},
 		queue: make(chan Event, queueSize),
+		drops: make(chan droppedEvent, queueSize),
 	}
 }
 
@@ -157,6 +170,7 @@ func (n *Notifier) Dispatch(ev Event) {
 		for i := 0; i < maxConcurrent; i++ {
 			go n.work()
 		}
+		go n.recordDrops()
 	})
 	// 載せるのは先頭の maxTextRunes 文字だけ。待つあいだ本文を丸ごと持たない。
 	// 1 文字多く残すのは、組み立てるときに「切った」印（…）を付けられるように。
@@ -167,8 +181,50 @@ func (n *Notifier) Dispatch(ev Event) {
 	select {
 	case n.queue <- ev:
 	default:
-		n.wg.Done()
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("trigger", ev.Trigger), oplog.Str("error", "queue_full"))
+		if ev.Trigger == TriggerNewCase && !n.cfg.OperatorRoom.On() {
+			n.wg.Done()
+			return
+		}
+		route := RouteEndpoint
+		if ev.Trigger == TriggerNewCase {
+			route = RouteOperatorRoom
+		} else if len(n.cfg.Relays) > 0 {
+			route = RouteRelay
+		}
+		select {
+		case n.drops <- droppedEvent{CaseID: ev.CaseID, Trigger: ev.Trigger, TriggerID: ev.TriggerID, Route: route}:
+		default:
+			n.wg.Done()
+		}
+	}
+}
+
+// recordDrops は列が満杯で送信を試行できなかった出来事を案件の配送履歴へ残す。
+func (n *Notifier) recordDrops() {
+	for d := range n.drops {
+		n.recordDropSafely(d)
+	}
+}
+
+func (n *Notifier) recordDropSafely(d droppedEvent) {
+	defer n.wg.Done()
+	defer func() {
+		if v := recover(); v != nil {
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "notify_panic"))
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	row := store.Delivery{
+		CaseID:    d.CaseID,
+		Trigger:   d.Trigger,
+		TriggerID: d.TriggerID,
+		Route:     d.Route,
+		Result:    ResultNotAttempted,
+	}
+	if err := n.st.RecordDeliveries(ctx, []store.Delivery{row}); err != nil {
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("trigger", d.Trigger), oplog.Str("error", "deliveries_unwritable"))
 	}
 }
 

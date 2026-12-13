@@ -319,6 +319,75 @@ func TestDispatchQueueIsBounded(t *testing.T) {
 	}
 }
 
+// 正常送信・通知無効・キュー溢れ（送信前に処理できなかった場合）を案件の配送履歴で区別できる（#1）。
+func TestDispatchRecordsUnattemptedWhenQueueFull(t *testing.T) {
+	// 1. 通知無効: 配送履歴を何も残さない
+	disabledCfg := testConfig(t, func(c *Config) { c.Enabled = false })
+	disabledStore := newFakeStore()
+	disabledN, _ := newTestNotifier(disabledCfg, disabledStore, nil)
+	disabledN.Dispatch(statusEvent())
+	disabledN.Wait()
+	if len(disabledStore.rows) != 0 {
+		t.Fatalf("通知無効なのに配送履歴が残った: %+v", disabledStore.rows)
+	}
+
+	// 2. 正常送信: ok が記録され、not_attempted は残らない
+	okRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"ok":true,"results":[{"to":"u-1001","status":"sent"},{"to":"u-1002","status":"sent"}]}`)
+	}))
+	defer okRelay.Close()
+	okCfg := testConfig(t, func(c *Config) {
+		c.Relays = []Relay{{Tenant: "*", URL: okRelay.URL, Key: "synthetic-relay-key"}}
+	})
+	okStore := newFakeStore()
+	okN, _ := newTestNotifier(okCfg, okStore, nil)
+	okN.Dispatch(statusEvent())
+	okN.Wait()
+	if r := okStore.result(reporter, RouteRelay); r != ResultOK {
+		t.Fatalf("正常送信の結果が違う: %q", r)
+	}
+	for _, row := range okStore.rows {
+		if row.Result == ResultNotAttempted {
+			t.Fatalf("正常送信なのに not_attempted が残った: %+v", row)
+		}
+	}
+
+	// 3. キュー溢れ: 案件単位で not_attempted が配送履歴に残り、試行済み失敗と区別できる
+	release := make(chan struct{})
+	slowRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-release
+		_, _ = io.WriteString(w, `{"ok":true,"results":[{"to":"u-1001","status":"sent"}]}`)
+	}))
+	defer slowRelay.Close()
+	fullCfg := testConfig(t, func(c *Config) {
+		c.SendTimeoutSeconds = 30
+		c.Relays = []Relay{{Tenant: "*", URL: slowRelay.URL, Key: "synthetic-relay-key"}}
+	})
+	fullStore := newFakeStore()
+	fullN, logs := newTestNotifier(fullCfg, fullStore, nil)
+	const extra = 3
+	total := queueSize + maxConcurrent + extra
+	for i := 0; i < total; i++ {
+		fullN.Dispatch(Event{CaseID: 12, Trigger: TriggerReply, TriggerID: uint64(i + 1), Actor: operator, Text: "synthetic-body"})
+	}
+	close(release)
+	fullN.Wait()
+
+	droppedLogs := strings.Count(logs.String(), "queue_full")
+	if droppedLogs < extra {
+		t.Fatalf("queue_full の件数が足りない: %d", droppedLogs)
+	}
+	unattempted := 0
+	for _, row := range fullStore.rows {
+		if row.CaseID == 12 && row.Result == ResultNotAttempted && row.PersonRef == "" {
+			unattempted++
+		}
+	}
+	if unattempted != droppedLogs {
+		t.Errorf("未試行の配送履歴件数が queue_full と一致しない: got %d want %d", unattempted, droppedLogs)
+	}
+}
+
 // drainCopy は列に積まれているものを、取り出さずに写す（同じ数だけ取り出して戻す）。
 func drainCopy(q chan Event) []Event {
 	var out []Event

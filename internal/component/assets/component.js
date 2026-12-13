@@ -132,7 +132,7 @@
       actionsHeading: '操作',
       colNotify: '通知',
       // 報告した人などへの知らせの結果（運営側だけに出す）
-      notifyStates: { sent: '送信済み', failed: '送れず', off: '受け取らない設定' },
+      notifyStates: { sent: '送信済み', failed: '送れず', not_attempted: '未送信', off: '受け取らない設定' },
       notifyNever: 'まだ送っていません',
       notifyAt: '{state}（{at}）',
       resend: 'もう一度送る',

@@ -19,6 +19,9 @@ func TestNotifyStateWith(t *testing.T) {
 		{"届いていない人が先", []string{"timeout", "ok"}, NotifyFailed},
 		{"受け取らない人を除いて届いた", []string{"skipped_disabled", "ok"}, NotifySent},
 		{"全員が受け取らない設定", []string{"skipped_disabled"}, NotifyOff},
+		{"送信前に未試行になった", []string{"not_attempted"}, NotifyNotAttempted},
+		{"届いた後に未試行がある", []string{"ok", "not_attempted"}, NotifyNotAttempted},
+		{"未試行と試行済み失敗が混在", []string{"not_attempted", "timeout"}, NotifyFailed},
 	} {
 		var n NotifyState
 		for i, r := range c.results {

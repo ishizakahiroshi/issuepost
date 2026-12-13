@@ -128,9 +128,10 @@ func nullIfZero(v uint64) any {
 
 // 案件ごとの、人あての知らせの結果。運営側の画面に出す。
 const (
-	NotifySent   = "sent"   // 全員に届いた（受け取らない設定の人は除く）
-	NotifyFailed = "failed" // 届いていない人がいる
-	NotifyOff    = "off"    // 全員が受け取らない設定
+	NotifySent         = "sent"          // 全員に届いた（受け取らない設定の人は除く）
+	NotifyFailed       = "failed"        // 送信を試行して届いていない人がいる
+	NotifyNotAttempted = "not_attempted" // 送信前の処理待ち溢れ等で未試行がある
+	NotifyOff          = "off"           // 全員が受け取らない設定
 )
 
 // NotifyState は案件 1 件の、人あての知らせの結果と、最後に送った日時。
@@ -139,16 +140,24 @@ type NotifyState struct {
 	At    time.Time
 }
 
-// notifyStatesSQL は、人ごとの最新の 1 行だけを引く。
+// notifyStatesSQL は、人ごとの最新の 1 行と、後の送信で上書きされていない未試行行を引く。
 //
 // 同じ人に後の知らせが届いていれば、前の失敗は数えない（知らせには案件を開く先が載るので、
-// 1 通届けばいまの状態まで読める）。運営側の部屋あて（person_ref が NULL）は含めない。
+// 1 通届けばいまの状態まで読める）。運営側の部屋あて（new_case）は含めない。
 const notifyStatesSQL = `
 SELECT d.case_id, d.result, d.attempted_at FROM notify_deliveries d
- WHERE d.person_ref IS NOT NULL AND d.case_id IN (%s)
-   AND NOT EXISTS (
-     SELECT 1 FROM notify_deliveries o
-      WHERE o.case_id = d.case_id AND o.person_ref = d.person_ref AND o.id > d.id)`
+ WHERE d.case_id IN (%s)
+   AND (
+     (d.person_ref IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM notify_deliveries o
+         WHERE o.case_id = d.case_id AND o.person_ref = d.person_ref AND o.id > d.id))
+     OR
+     (d.person_ref IS NULL AND d.result = 'not_attempted' AND d.trigger_type <> 'new_case'
+      AND NOT EXISTS (
+        SELECT 1 FROM notify_deliveries o
+         WHERE o.case_id = d.case_id AND o.person_ref IS NOT NULL AND o.id > d.id))
+   )`
 
 // NotifyStates は案件ごとの知らせの結果を返す。一度も知らせていない案件は入らない。
 func (s *Store) NotifyStates(ctx context.Context, ids []uint64) (map[uint64]NotifyState, error) {
@@ -182,7 +191,7 @@ func (s *Store) NotifyStates(ctx context.Context, ids []uint64) (map[uint64]Noti
 	return out, nil
 }
 
-// with は 1 人ぶんの結果を足す。届いていない人が 1 人でもいれば failed。
+// with は 1 件ぶんの結果を足す。試行済み失敗と未試行を区別する。
 func (n NotifyState) with(result string, at time.Time) NotifyState {
 	state := NotifyFailed
 	switch result {
@@ -190,8 +199,10 @@ func (n NotifyState) with(result string, at time.Time) NotifyState {
 		state = NotifySent
 	case "skipped_disabled":
 		state = NotifyOff
+	case "not_attempted":
+		state = NotifyNotAttempted
 	}
-	rank := map[string]int{"": 0, NotifyOff: 1, NotifySent: 2, NotifyFailed: 3}
+	rank := map[string]int{"": 0, NotifyOff: 1, NotifySent: 2, NotifyNotAttempted: 3, NotifyFailed: 4}
 	if rank[state] > rank[n.State] {
 		n.State = state
 	}
