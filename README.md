@@ -9,17 +9,21 @@ bug, request, question or note a person typed — to a single endpoint. The ledg
 all in one table, tells you who is waiting on whom, and shows you where the trouble is
 concentrated.
 
-> **Status: design done, nothing implemented.** The contract four applications will build
-> against is written down in **[docs/design.md](docs/design.md)** — the record, the configurable
-> vocabularies, the ingest endpoint, tokens and visibility, the screens, and how long attachments
-> live. The schema it maps to is in **[sql/](sql/)**. Read those before the code exists.
+> **Status: server and case CLI implemented in Go (Go 1.22).** This repository contains a
+> report ingestion server (`cmd/issuepost`) and a case CLI (`issuepost case show` /
+> `issuepost case set`). Running the server requires a TOML configuration (`-config`) and a
+> reachable MariaDB database (attachments and notifications are optional). Case CLI commands
+> require a running service and operator credentials (`ISSUEPOST_URL`, `ISSUEPOST_TOKEN`).
+> Prebuilt release binaries and production deployment are not yet published.
 >
-> **That design document is written in Japanese**, because the people
-> implementing against it read Japanese; an English version will follow once the design has
-> stopped moving. Its §2 carries a **Japanese / stored identifier / English** mapping table for
-> origin, kind, status, approval state, link type and the two dates — **the stored values are
-> ASCII identifiers and are never translated**, so that table is usable without reading Japanese.
-> The schema in `sql/` is likewise readable on its own.
+> To inspect the command-line flags from source without a database, build with
+> `go build ./cmd/issuepost` and run the resulting binary with `-h`.
+>
+> The contract and schema are documented in **[docs/design.md](docs/design.md)** and
+> **[sql/](sql/)**. **The design document is written in Japanese**; its §2 carries a
+> **Japanese / stored identifier / English** mapping table for origin, kind, status, approval
+> state, link type and the two dates — **the stored values are ASCII identifiers and are never
+> translated**, so that table and the schema in `sql/` are usable without reading Japanese.
 
 ## The problem
 
@@ -55,11 +59,16 @@ Splitting it further does not help. **One case is one thing, so it should live i
 Apps authenticate with a bearer token, optionally restricted by source address. One endpoint,
 same payload shape for every app and every kind of report.
 
-## Status and roadmap
+## Current implementation and references
 
-The design has landed: see **[docs/design.md](docs/design.md)**. Next is a reference
-implementation and a dashboard. Issues and discussion are welcome — the design document is
-the right thing to argue with.
+- **Implemented in source**: report ingestion server (`cmd/issuepost`, `-config <path>`) and
+  operator case CLI (`issuepost case show` / `issuepost case set`), targeting Go 1.22.
+- **Design and schema**: see **[docs/design.md](docs/design.md)** and **[sql/](sql/)**.
+- **Minimal local check (no DB required)**: `go build ./cmd/issuepost` then run the binary
+  with `-h` (or run `go test ./...`). Starting the server requires a TOML configuration and
+  MariaDB; `case` subcommands require a running server and operator credentials.
+- **Not yet published**: prebuilt distribution packages and production deployment procedures
+  are not yet verified or released. Issues and discussion are welcome.
 
 ## License
 
