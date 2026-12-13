@@ -335,6 +335,7 @@ test('notifyStateText は知らせの結果を言葉にする。欄が無けれ�
   const at = '2026-12-04T05:40:33Z';
   assert.equal(c.notifyStateText({ notify: { state: 'sent', at } }, t, false), '送信済み');
   assert.equal(c.notifyStateText({ notify: { state: 'failed', at } }, t, false), '送れず');
+  assert.equal(c.notifyStateText({ notify: { state: 'not_attempted', at } }, t, false), '未送信');
   assert.equal(c.notifyStateText({ notify: { state: 'sent', at } }, t, true), '送信済み（' + c.formatDateTime(at) + '）');
   assert.equal(c.notifyStateText({ notify: { state: 'other', at } }, t, false), 'other');
   assert.equal(c.notifyStateText({}, t, true), '');
