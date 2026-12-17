@@ -8,7 +8,7 @@
 人が書いた不具合・要望・質問・メモも）を 1 本の受け口へ送る。台帳はそれを 1 つの表に貯め、
 **誰待ちで止まっているか**と、**どこに問題が集中しているか**を見せる。
 
-> **いまの状態: Go（Go 1.22 基準）の報告受付サーバーと案件操作 CLI を実装済み。**
+> **いまの状態: Go（Go 1.26 基準）の報告受付サーバーと案件操作 CLI を実装済み。**
 > 現在のソースには、報告受付サーバー（`cmd/issuepost`）と案件操作 CLI
 > （`issuepost case show` / `issuepost case set`）があります。サーバーの起動には
 > `-config` で指定する TOML 設定と接続可能な MariaDB が必要です（添付と通知は任意）。
@@ -52,7 +52,7 @@
 ## 設計・スキーマの参照先と現行の実装
 
 - **実装済みの範囲**: 報告受付サーバー（`cmd/issuepost`、`-config <path>`）と案件操作 CLI
-  （`issuepost case show` / `issuepost case set`）。Go 1.22 基準。
+  （`issuepost case show` / `issuepost case set`）。Go 1.26 基準。
 - **設計・スキーマ**: **[docs/design.md](docs/design.md)** と **[sql/](sql/)** を参照。
 - **最小の確認手順（DB 不要）**: `go build ./cmd/issuepost` のあと `-h` でヘルプ表示
   （または `go test ./...`）。サーバー起動には TOML 設定と MariaDB、案件操作 CLI には

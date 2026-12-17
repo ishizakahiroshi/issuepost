@@ -9,7 +9,7 @@ bug, request, question or note a person typed — to a single endpoint. The ledg
 all in one table, tells you who is waiting on whom, and shows you where the trouble is
 concentrated.
 
-> **Status: server and case CLI implemented in Go (Go 1.22).** This repository contains a
+> **Status: server and case CLI implemented in Go (Go 1.26).** This repository contains a
 > report ingestion server (`cmd/issuepost`) and a case CLI (`issuepost case show` /
 > `issuepost case set`). Running the server requires a TOML configuration (`-config`) and a
 > reachable MariaDB database (attachments and notifications are optional). Case CLI commands
@@ -62,7 +62,7 @@ same payload shape for every app and every kind of report.
 ## Current implementation and references
 
 - **Implemented in source**: report ingestion server (`cmd/issuepost`, `-config <path>`) and
-  operator case CLI (`issuepost case show` / `issuepost case set`), targeting Go 1.22.
+  operator case CLI (`issuepost case show` / `issuepost case set`), targeting Go 1.26.
 - **Design and schema**: see **[docs/design.md](docs/design.md)** and **[sql/](sql/)**.
 - **Minimal local check (no DB required)**: `go build ./cmd/issuepost` then run the binary
   with `-h` (or run `go test ./...`). Starting the server requires a TOML configuration and
