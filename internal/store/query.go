@@ -39,6 +39,10 @@ type Filter struct {
 type Match struct {
 	// ScreenID は同じ画面の案件だけにする（部品が窓の上に「同じことが起きていませんか」と出す）。
 	ScreenID string
+	// Environment は 1 つの環境の案件だけにする。
+	Environment string
+	// Category は 1 つの区分の案件だけにする。
+	Category string
 	// Statuses は状態の一覧。受け口が設定の statuses.open を渡す。
 	Statuses []string
 }
@@ -50,6 +54,14 @@ func (m Match) where() (string, []any) {
 	if m.ScreenID != "" {
 		conds = append(conds, "c.screen_id = ?")
 		args = append(args, m.ScreenID)
+	}
+	if m.Environment != "" {
+		conds = append(conds, "c.environment = ?")
+		args = append(args, m.Environment)
+	}
+	if m.Category != "" {
+		conds = append(conds, "c.category = ?")
+		args = append(args, m.Category)
 	}
 	if len(m.Statuses) > 0 {
 		conds = append(conds, "c.status IN ("+placeholders(len(m.Statuses))+")")
@@ -104,6 +116,7 @@ type Case struct {
 	TenantRef     string
 	Origin        string
 	Kind          string
+	Category      string // アプリの中での区分。無ければ空
 	Status        string
 	ApprovalState string
 	Title         string
@@ -168,7 +181,7 @@ const listColumns = `
   c.id, c.number, c.source, c.tenant_ref, c.origin, c.kind, c.status, c.approval_state,
   c.title, c.reporter_ref, c.screen_id, c.feature_id, c.environment, c.version, c.url,
   c.fingerprint, c.promised_due, c.hold_until, c.closed_at, c.legacy_ref,
-  c.created_at, c.updated_at, c.assignee_ref`
+  c.created_at, c.updated_at, c.assignee_ref, c.category`
 
 // ListCases は範囲の中の案件を、新しいものから順に返す。m で絞り込める。
 //
@@ -273,7 +286,7 @@ func getCase(ctx context.Context, q rowQuerier, f Filter, number string) (Case, 
 		&c.ID, &c.Number, &c.Source, &tenant, &c.Origin, &c.Kind, &c.Status, &c.ApprovalState,
 		&c.Title, &reporter, &c.ScreenID, &c.FeatureID, &c.Environment, &c.Version, &c.URL,
 		&finger, &due, &hold, &closed, &legacy,
-		&c.CreatedAt, &c.UpdatedAt, &assignee,
+		&c.CreatedAt, &c.UpdatedAt, &assignee, &c.Category,
 		&c.Body, &dupNum, &c.People,
 	)
 	switch {
@@ -314,7 +327,7 @@ func scanList(sc scanner) (Case, error) {
 		&c.ID, &c.Number, &c.Source, &tenant, &c.Origin, &c.Kind, &c.Status, &c.ApprovalState,
 		&c.Title, &reporter, &c.ScreenID, &c.FeatureID, &c.Environment, &c.Version, &c.URL,
 		&finger, &due, &hold, &closed, &legacy,
-		&c.CreatedAt, &c.UpdatedAt, &assignee,
+		&c.CreatedAt, &c.UpdatedAt, &assignee, &c.Category,
 	); err != nil {
 		return Case{}, fmt.Errorf("store: 案件を読めない")
 	}

@@ -4,6 +4,7 @@
 // 番号を発行して保存し、番号を返す。**送れなかったら、送ったことにしない。**
 //
 // `issuepost case show|set ...` は、同じ受け口を運営側の合言葉で呼ぶコマンド（internal/cli）。
+// `issuepost cleanup` は、期限の来た添付の実体を消す定期実行の入口（internal/cleanup）。
 package main
 
 import (
@@ -29,6 +30,10 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "case" {
 		os.Exit(cli.Run(os.Args[2:], cli.IO{Env: os.Getenv, In: pipedStdin(), Out: os.Stdout, Err: os.Stderr}))
+	}
+
+	if len(os.Args) > 1 && os.Args[1] == "cleanup" {
+		os.Exit(runCleanup(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
 	path := flag.String("config", "config.toml", "設定ファイル（TOML）のパス")

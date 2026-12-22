@@ -43,7 +43,8 @@ const (
 	// errUnknownKind は種別が設定の一覧に無い。
 	// invalid_request と分けるのは、送る側が直す場所が違うため
 	// （本文の形ではなく、値そのもの）。
-	errUnknownKind respond.Code = "unknown_kind"
+	errUnknownKind     respond.Code = "unknown_kind"
+	errUnknownCategory respond.Code = "unknown_category"
 
 	// errTitleTooLong は題名が長すぎる。**切らずに拒否する**（設計文書 §3）。
 	// 切るのは加工で、黙って中身を変えるより送れなかったと伝えるほうがよい。
@@ -219,6 +220,8 @@ type caseRequest struct {
 	Fingerprint string    `json:"fingerprint"`
 	LegacyRef   string    `json:"legacy_ref"`
 	PromisedDue string    `json:"promised_due"`
+	// Category はアプリの中での区分。設定の [[scopes]] categories にあるものだけを受ける。
+	Category string `json:"category"`
 }
 
 // casePlace は発生場所。アプリが付けるもので、報告者に選ばせない。
@@ -433,6 +436,11 @@ func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, res
 		return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
 	}
 
+	// 区分も設定に登録されたものだけ。書かないことは許す（区分を持たないアプリの既存の呼び方）。
+	if req.Category != "" && !scope.HasCategory(req.Category) {
+		return store.NewCase{}, http.StatusBadRequest, errUnknownCategory
+	}
+
 	if utf8.RuneCountInString(req.LegacyRef) > maxRefRunes {
 		return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
 	}
@@ -458,6 +466,7 @@ func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, res
 		Fingerprint:   req.Fingerprint,
 		PromisedDue:   req.PromisedDue,
 		LegacyRef:     req.LegacyRef,
+		Category:      req.Category,
 	}, 0, ""
 }
 

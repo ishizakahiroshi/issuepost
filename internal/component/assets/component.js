@@ -6,8 +6,8 @@
  *   <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
  *
  * 呼び方（window.Issuepost）:
- *   open({ screenId, featureIds: [{ id, label }], environment, version, url, title, body })
- *     報告の窓。title・body は初期値で、同じ画面の書きかけがあるときは書きかけを優先する
+ *   open({ screenId, featureIds: [{ id, label }], environment, version, url, title, body, category })
+ *     報告の窓。title・body・category（区分）は初期値で、同じ画面の書きかけがあるときは書きかけを優先する
  *   openList() 一覧と詳細 / openSettings() 知らせの受け取りの設定 / mountBadge(el) 未読の数
  *
  * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
@@ -110,6 +110,10 @@
       detailLoadFailed: '案件を読めませんでした。',
       colNumber: '番号',
       colKind: '種別',
+      colEnvironment: '環境',
+      colCategory: '区分',
+      categoryLabel: '区分',
+      filterAny: 'すべて',
       colStatus: '状態',
       colApproval: '承認',
       colWaiting: '誰待ち',
@@ -433,6 +437,8 @@
     let body = typeof src.body === 'string' ? src.body : '';
     if (body.trim() === '') body = title;
     const payload = { origin: 'human', kind: String(src.kind || ''), title: title, body: body };
+    // 区分は、設定で持つアプリだけが送る（持たないアプリの台帳は、付いた報告を断る）
+    if (typeof src.category === 'string' && src.category !== '') payload.category = src.category;
     const pl = place || {};
     const out = {};
     [['screen_id', 'screenId'], ['feature_id', 'featureId'], ['environment', 'environment'], ['version', 'version'], ['url', 'url']].forEach(function (pair) {
@@ -585,6 +591,34 @@
       }
     }
     return String(id);
+  }
+
+  /** 語彙の一覧のうち、選べる形のもの（{ id, label }）だけ。前の版の台帳には欄が無いので、無ければ空。 */
+  function vocabChoices(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (v) { return v && typeof v.id === 'string' && v.id !== ''; })
+      .map(function (v) { return { id: v.id, label: labelFor([v], v.id) }; });
+  }
+
+  /**
+   * 一覧の問い合わせ。環境と区分は台帳に絞らせる（読み込んだ分の中だけで絞ると、
+   * まだ読んでいない案件が抜けて「無い」ように見える）。選んでいない欄は送らない。
+   */
+  function listQuery(filters, cursor) {
+    const f = filters || {};
+    const out = {};
+    if (typeof f.environment === 'string' && f.environment !== '') out.environment = f.environment;
+    if (typeof f.category === 'string' && f.category !== '') out.category = f.category;
+    if (typeof cursor === 'string' && cursor !== '') out.cursor = cursor;
+    return out;
+  }
+
+  /** 同じ画面の案件の問い合わせ。環境を見分ける台帳では、同じ環境のものだけにする。 */
+  function sameScreenQuery(screenId, environment, vocab) {
+    const out = { screen_id: screenId, open: 1 };
+    const known = vocabChoices(vocab && vocab.environments).some(function (v) { return v.id === environment; });
+    if (known) out.environment = environment;
+    return out;
   }
 
   /** 承認が要る種別か（語彙の kinds[].requires_approval）。 */
@@ -814,6 +848,9 @@
     baseFromSrc: baseFromSrc,
     apiUrl: apiUrl,
     casePath: casePath,
+    vocabChoices: vocabChoices,
+    listQuery: listQuery,
+    sameScreenQuery: sameScreenQuery,
     attachmentPath: attachmentPath,
     requestHeaders: requestHeaders,
     requestKind: requestKind,
@@ -1297,6 +1334,10 @@
       autocomplete: 'off', 'aria-required': 'true',
     });
     const bodyInput = h('textarea', { id: uid('body'), class: 'issuepost-input issuepost-textarea', rows: '6', placeholder: t.bodyHint });
+    // 区分。語彙に無ければ欄ごと出さない
+    const categorySelect = h('select', { id: uid('category'), class: 'issuepost-input', 'aria-required': 'true' });
+    const categoryField = field(t.categoryLabel, categorySelect, { required: true });
+    categoryField.hidden = true;
     let featureSelect = null;
     if (features.length > 0) {
       featureSelect = h('select', { id: uid('feature'), class: 'issuepost-input' },
@@ -1329,6 +1370,7 @@
     const form = h('div', { class: 'issuepost-form' },
       saved ? h('p', { class: 'issuepost-note issuepost-draft-note', text: t.draftRestored }) : null,
       field(t.kindLabel, kindSelect, { required: true }),
+      categoryField,
       field(t.titleLabel, titleInput, { required: true }),
       field(t.bodyLabel, bodyInput),
       featureSelect ? field(t.featureLabel, featureSelect) : null,
@@ -1365,6 +1407,7 @@
       const draft = {
         // 種別の一覧が読めていないときは、前に選んでいた種別をそのまま持つ
         kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
+        category: categorySelect.value || (saved ? saved.category : ''),
         title: titleInput.value,
         body: bodyInput.value,
         feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
@@ -1534,7 +1577,7 @@
       titleInput.removeAttribute('aria-invalid');
 
       const payload = buildCasePayload(
-        { kind: kind, title: title, body: bodyInput.value },
+        { kind: kind, title: title, body: bodyInput.value, category: categorySelect.value },
         {
           screenId: typeof o.screenId === 'string' ? o.screenId : '',
           featureId: featureSelect ? featureSelect.value : '',
@@ -1597,6 +1640,12 @@
         });
         const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
         if (wanted) kindSelect.value = wanted;
+        const categories = vocabChoices(vocab.categories);
+        categorySelect.textContent = '';
+        categories.forEach(function (v) { categorySelect.appendChild(h('option', { value: v.id, text: v.label })); });
+        const wantedCategory = restorableChoice(saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
+        if (wantedCategory) categorySelect.value = wantedCategory;
+        categoryField.hidden = categories.length === 0;
         kindSelect.disabled = false;
         sendBtn.disabled = kindSelect.options.length === 0;
         showMsg(formMsg, '');
@@ -1619,7 +1668,9 @@
     const vocabReady = loadKinds();
 
     if (typeof o.screenId === 'string' && o.screenId !== '') {
-      const sameReady = api('GET', '/v1/cases', { query: { screen_id: o.screenId, open: 1 } });
+      const sameReady = vocabReady.then(function (vocab) {
+        return api('GET', '/v1/cases', { query: sameScreenQuery(o.screenId, o.environment, vocab) });
+      });
       return Promise.all([sameReady, vocabReady, loadMe().catch(function () { return null; })]).then(function (all) {
         if (current !== d || state.sent) return;
         const res = all[0];
@@ -1681,6 +1732,8 @@
     if (!d) return Promise.resolve();
     const view = {
       cases: [], cursor: '', mine: false, assignee: '', showClosed: false,
+      // 台帳に絞らせる条件と、問い合わせの世代（絞りを変えたあとに届いた前の応答を捨てる）
+      filters: { environment: '', category: '' }, generation: 0,
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
@@ -1695,10 +1748,40 @@
     // 通知の欄は運営側だけ。だれかが分かるまで（loadMe が終わるまで）は隠しておく。
     const notifyTh = h('th', { scope: 'col', class: 'issuepost-col-notify', hidden: true, text: t.colNotify });
     function showsNotify() { return roleActions(view.me && view.me.roles).notify; }
-    function columnCount() { return showsNotify() ? '8' : '7'; }
+    // 環境と区分の欄は、語彙にあるアプリだけ。
+    const extras = [
+      { key: 'environment', col: t.colEnvironment, list: function () { return vocabChoices(view.vocab && view.vocab.environments); }, value: function (c) { return c.place && c.place.environment; } },
+      { key: 'category', col: t.colCategory, list: function () { return vocabChoices(view.vocab && view.vocab.categories); }, value: function (c) { return c.category; } },
+    ];
+    extras.forEach(function (x) {
+      x.th = h('th', { scope: 'col', class: 'issuepost-col-' + x.key, hidden: true, text: x.col });
+      x.select = h('select', { id: uid(x.key + '-filter'), class: 'issuepost-input issuepost-filter-select' });
+      x.box = h('label', { class: 'issuepost-filter', for: x.select.id, hidden: true }, h('span', { text: x.col + ':' }), x.select);
+      x.select.addEventListener('change', function () {
+        view.filters[x.key] = x.select.value;
+        view.generation += 1;
+        view.cases = [];
+        view.cursor = '';
+        view.loaded = false;
+        renderRows();
+        guard(loadPage(''));
+      });
+    });
+    function shownExtras() { return extras.filter(function (x) { return x.list().length > 0; }); }
+    function setupExtras() {
+      extras.forEach(function (x) {
+        const list = x.list();
+        x.th.hidden = list.length === 0;
+        x.box.hidden = list.length === 0;
+        x.select.textContent = '';
+        [{ id: '', label: t.filterAny }].concat(list).forEach(function (v) { x.select.appendChild(h('option', { value: v.id, text: v.label })); });
+      });
+    }
+    function columnCount() { return String((showsNotify() ? 8 : 7) + shownExtras().length); }
     const table = h('table', { class: 'issuepost-table' },
       h('thead', null, h('tr', null,
         h('th', { scope: 'col', class: 'issuepost-col-number', text: t.colNumber }),
+        extras.map(function (x) { return x.th; }),
         h('th', { scope: 'col', class: 'issuepost-col-kind', text: t.colKind }),
         h('th', { scope: 'col', class: 'issuepost-col-title', text: t.colTitle }),
         h('th', { scope: 'col', class: 'issuepost-col-reporter', text: t.colReporter }),
@@ -1713,6 +1796,7 @@
     const listView = h('div', { class: 'issuepost-listview' },
       h('div', { class: 'issuepost-list-filters' },
         h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
+        extras.map(function (x) { return x.box; }),
         h('label', { class: 'issuepost-filter', for: assigneeId }, h('span', { text: t.assigneeFilterLabel + ':' }), assigneeSel)),
       h('div', { class: 'issuepost-table-wrap' }, table),
       h('div', { class: 'issuepost-more' }, moreBtn),
@@ -1821,6 +1905,9 @@
         onclick: c.locked ? null : function () { guard(openDetail(c.number)); },
       },
       h('td', { class: 'issuepost-col-number' }, h('span', { class: 'issuepost-number', text: c.number })),
+      shownExtras().map(function (x) {
+        return h('td', { class: 'issuepost-col-' + x.key + ' issuepost-who', text: labelFor(x.list(), x.value(c)) || t.none });
+      }),
       h('td', { class: 'issuepost-col-kind' }, h('span', { class: 'issuepost-kind', text: labelFor(vocab && vocab.kinds, c.kind) })),
       titleCell,
       h('td', { class: 'issuepost-col-reporter issuepost-who', text: personCell(c.reporter_ref, person, t.none) }),
@@ -1843,10 +1930,11 @@
     }
 
     async function loadPage(cursor) {
+      const generation = view.generation;
       moreBtn.disabled = true;
       showMsg(listMsg, t.loading);
-      const res = await api('GET', '/v1/cases', { query: cursor ? { cursor: cursor } : null });
-      if (current !== d) return;
+      const res = await api('GET', '/v1/cases', { query: listQuery(view.filters, cursor) });
+      if (current !== d || generation !== view.generation) return;
       moreBtn.disabled = false;
       if (!res.ok || !res.data || !Array.isArray(res.data.cases)) {
         showMsg(listMsg, [t.listLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
@@ -1941,8 +2029,9 @@
         [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
         [t.colCreated, formatDateTime(c.created_at) || t.none],
       ];
+      shownExtras().forEach(function (x, i) { rowsDl.splice(1 + i, 0, [x.col, labelFor(x.list(), x.value(c)) || t.none]); });
       if (seesNotify) {
-        rowsDl.splice(3, 0, [t.colNotify, mark
+        rowsDl.splice(3 + shownExtras().length, 0, [t.colNotify, mark
           ? h('div', { class: 'issuepost-inline' }, mark, button(t.resend, { small: true, onclick: function () { guard(resend(c.number)); } }))
           : t.notifyNever]);
       }
@@ -2127,6 +2216,7 @@
       if (all[2] && Array.isArray(all[2].numbers)) view.unread = new Set(all[2].numbers);
       filterMine.disabled = !(view.me && view.me.person);
       notifyTh.hidden = !showsNotify();
+      setupExtras();
       return loadPage('');
     });
   }

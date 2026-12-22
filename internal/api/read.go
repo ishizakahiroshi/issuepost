@@ -40,6 +40,7 @@ type caseItem struct {
 	TenantRef     string     `json:"tenant_ref,omitempty"`
 	Origin        string     `json:"origin"`
 	Kind          string     `json:"kind"`
+	Category      string     `json:"category,omitempty"`
 	Status        string     `json:"status"`
 	ApprovalState string     `json:"approval_state"`
 	Title         string     `json:"title"`
@@ -153,7 +154,7 @@ func (s *Server) handleListCases(w http.ResponseWriter, r *http.Request) {
 	}
 	app := c.app
 
-	page, match, ok := s.decodeListQuery(r)
+	page, match, ok := s.decodeListQuery(r, c)
 	if !ok {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
@@ -415,11 +416,11 @@ const (
 	openAll  = "0"
 )
 
-// decodeListQuery は ?limit= ?cursor= ?screen_id= ?open= を読む。
+// decodeListQuery は ?limit= ?cursor= ?screen_id= ?environment= ?category= ?open= を読む。
 //
 // 知らない問い合わせ文字列は無視せず弾く。書いても効かないより、そこで気づけるほうがよい
 // （本文の知らないフィールドを拒否しているのと同じ考え方）。
-func (s *Server) decodeListQuery(r *http.Request) (store.Page, store.Match, bool) {
+func (s *Server) decodeListQuery(r *http.Request, c *caller) (store.Page, store.Match, bool) {
 	var (
 		p store.Page
 		m store.Match
@@ -427,7 +428,7 @@ func (s *Server) decodeListQuery(r *http.Request) (store.Page, store.Match, bool
 	q := r.URL.Query()
 	for key := range q {
 		switch key {
-		case "limit", "cursor", "screen_id", "open":
+		case "limit", "cursor", "screen_id", "environment", "category", "open":
 		default:
 			return p, m, false
 		}
@@ -452,6 +453,24 @@ func (s *Server) decodeListQuery(r *http.Request) (store.Page, store.Match, bool
 			return p, m, false
 		}
 		m.ScreenID = v
+	}
+	// 環境と区分は設定にあるものだけ。綴りの違う値で「0 件」を返すと、無いのか間違いかが分からない。
+	// 範囲が "*" の運営側の合言葉はアプリをまたぐので、自分の一覧とは照合せず長さと字だけを見る。
+	if q.Has("environment") {
+		v := q.Get("environment")
+		if v == "" || utf8.RuneCountInString(v) > maxShortRunes || !isPrintable(v) ||
+			(!c.scope.Operator() && !c.app.AllowsEnv(v)) {
+			return p, m, false
+		}
+		m.Environment = v
+	}
+	if q.Has("category") {
+		v := q.Get("category")
+		if v == "" || utf8.RuneCountInString(v) > maxCategoryRunes || !isPrintable(v) ||
+			(!c.scope.Operator() && !c.scope.HasCategory(v)) {
+			return p, m, false
+		}
+		m.Category = v
 	}
 	switch q.Get("open") {
 	case "", openAll:
@@ -485,6 +504,7 @@ func toItem(c store.Case, full bool) caseItem {
 		TenantRef:     c.TenantRef,
 		Origin:        c.Origin,
 		Kind:          c.Kind,
+		Category:      c.Category,
 		Status:        c.Status,
 		ApprovalState: c.ApprovalState,
 		Title:         c.Title,

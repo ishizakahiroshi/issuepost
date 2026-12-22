@@ -128,6 +128,7 @@ type NewCase struct {
 	Fingerprint   string // origin=human のときは空
 	PromisedDue   string // 空、または YYYY-MM-DD
 	LegacyRef     string // 空なら二重登録の守りを持たない
+	Category      string // 空、またはアプリの区分
 }
 
 // Created は保存の結果。
@@ -175,8 +176,8 @@ const insertCaseSQL = `
 INSERT INTO cases
   (source, seq, number, tenant_ref, origin, kind, status, approval_state,
    title, body, reporter_ref, screen_id, feature_id, environment, version, url,
-   fingerprint, promised_due, legacy_ref)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+   fingerprint, promised_due, legacy_ref, category)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
 const insertEventSQL = `
 INSERT INTO case_events (case_id, event_type, from_value, to_value, note, actor_ref)
@@ -234,6 +235,7 @@ func (s *Store) CreateCase(ctx context.Context, c NewCase) (Created, error) {
 		c.Title, c.Body, nullIfEmpty(c.ReporterRef), c.ScreenID, c.FeatureID,
 		c.Environment, c.Version, c.URL,
 		nullIfEmpty(c.Fingerprint), nullIfEmpty(c.PromisedDue), nullIfEmpty(c.LegacyRef),
+		c.Category,
 	)
 	if err != nil {
 		// 先に見た時点では無かったが、その隙に同じものが入った。

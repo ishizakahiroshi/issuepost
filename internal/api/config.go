@@ -16,6 +16,7 @@ import (
 	"github.com/ishizakahiroshi/doorpost/config"
 
 	"github.com/ishizakahiroshi/issuepost/internal/blobs"
+	"github.com/ishizakahiroshi/issuepost/internal/cleanup"
 	"github.com/ishizakahiroshi/issuepost/internal/notify"
 	"github.com/ishizakahiroshi/issuepost/internal/store"
 )
@@ -80,7 +81,57 @@ type Scope struct {
 	// 報告した人・担当・発生した URL を出さない。検知した異常（origin=detected）は一覧にも出さない。
 	// **既定は false**（同じ顧客の人は、どの案件の詳細も読める）。
 	InvolvedOnly bool `toml:"involved_only"`
+
+	// ShowEnvironment は、部品の一覧に環境の欄と絞り込みを出すか。
+	//
+	// 1 つの台帳に本番と検証のような複数の環境の案件を並べるアプリで true にする。
+	// 選べる環境は [[apps]] の envs。**既定は false**（環境の欄は出ない）。
+	ShowEnvironment bool `toml:"show_environment"`
+
+	// Categories は、このアプリの中での案件の区分（例: 担当する業務ごと）。
+	//
+	// 種別（kinds）は全アプリで 1 セットだが、区分はアプリごとに違うので範囲に持つ。
+	// 書かなければ、区分の欄は出ず、受け口は区分の付いた報告を断る。
+	Categories []string `toml:"categories"`
+
+	// AttachmentDaysAfterClose は、案件が終端になってから添付の実体を消すまでの日数。
+	//
+	// **既定の 0 は「期限で消さない」。**起点は受け付けた日ではなく closed_at（設計文書 §6）。
+	AttachmentDaysAfterClose int `toml:"attachment_days_after_close"`
 }
+
+// maxCategoryRunes は区分の識別子の長さの上限（cases.category の列の長さ）。
+const maxCategoryRunes = 64
+
+// maxAttachmentDays は添付の期限に書ける日数の上限。桁の書き間違いを起動時に止める。
+const maxAttachmentDays = 3650
+
+// validateOptions は範囲に足した任意の項目を検証する。
+func (s *Scope) validateOptions(label string) error {
+	if s.AttachmentDaysAfterClose < 0 || s.AttachmentDaysAfterClose > maxAttachmentDays {
+		return fmt.Errorf("%s.attachment_days_after_close は 0〜%d にする（0 は期限で消さない）", label, maxAttachmentDays)
+	}
+	if len(s.Categories) > 0 {
+		if err := checkVocabulary(label+".categories", s.Categories); err != nil {
+			return err
+		}
+		for _, v := range s.Categories {
+			if len([]rune(v)) > maxCategoryRunes || !isPrintable(v) {
+				return fmt.Errorf("%s.categories に使えない値がある: %q", label, v)
+			}
+		}
+	}
+	if len(s.Categories) > 0 || s.AttachmentDaysAfterClose > 0 {
+		// どちらも「このアプリの案件」に効くので、source が 1 つに決まらない範囲には書けない。
+		if _, ok := s.IntakeSource(); !ok {
+			return fmt.Errorf("%s の categories と attachment_days_after_close は、source が 1 つの範囲にだけ書ける", label)
+		}
+	}
+	return nil
+}
+
+// HasCategory は区分が一覧にあるかを返す。
+func (s *Scope) HasCategory(v string) bool { return contains(s.Categories, v) }
 
 // Attachments は添付の受け取り方。
 //
@@ -205,6 +256,17 @@ func (c *Config) validateLabels() error {
 	for _, v := range c.Statuses.Waiting {
 		known[v] = true
 	}
+	// 環境と区分は言葉が無くても動く（識別子のまま出る）。書いたときに綴りの間違いだけを止める。
+	for i := range c.Apps {
+		for _, v := range c.Apps[i].Envs {
+			known[v] = true
+		}
+	}
+	for i := range c.Scopes {
+		for _, v := range c.Scopes[i].Categories {
+			known[v] = true
+		}
+	}
 	for lang, labels := range c.Labels {
 		if !isLangTag(lang) {
 			return fmt.Errorf("labels.%s は言語の名前として使えない", lang)
@@ -250,6 +312,7 @@ func isLangTag(v string) bool {
 // 空を全許可と読む実装は、書き忘れがそのまま穴になる。
 func (c *Config) indexScopes() error {
 	byApp := make(map[string]*Scope, len(c.Scopes))
+	daysBySource := make(map[string]bool, len(c.Scopes))
 	for i := range c.Scopes {
 		s := &c.Scopes[i]
 		if strings.TrimSpace(s.App) == "" {
@@ -267,6 +330,16 @@ func (c *Config) indexScopes() error {
 		if err := checkRange(fmt.Sprintf("scopes[%d].tenant", i), s.Tenant); err != nil {
 			return err
 		}
+		if err := s.validateOptions(fmt.Sprintf("scopes[%d]", i)); err != nil {
+			return err
+		}
+		if src, ok := s.IntakeSource(); ok && s.AttachmentDaysAfterClose > 0 {
+			// 同じ source に 2 つの期限があると、どちらで消えるかが並び順で決まってしまう。
+			if daysBySource[src] {
+				return fmt.Errorf("scopes[%d]: %s の attachment_days_after_close が 2 か所にある", i, src)
+			}
+			daysBySource[src] = true
+		}
 		byApp[s.App] = s
 	}
 	for i := range c.Apps {
@@ -276,6 +349,18 @@ func (c *Config) indexScopes() error {
 	}
 	c.scopeByApp = byApp
 	return nil
+}
+
+// AttachmentRules は、添付の期限を決めたアプリと日数を返す。期限の無いアプリは入らない。
+func (c *Config) AttachmentRules() []cleanup.Rule {
+	var out []cleanup.Rule
+	for i := range c.Scopes {
+		s := &c.Scopes[i]
+		if src, ok := s.IntakeSource(); ok && s.AttachmentDaysAfterClose > 0 {
+			out = append(out, cleanup.Rule{Source: src, Days: s.AttachmentDaysAfterClose})
+		}
+	}
+	return out
 }
 
 // AppNamed は名前でアプリを引く。無ければ nil。

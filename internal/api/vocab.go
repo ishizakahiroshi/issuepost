@@ -48,15 +48,20 @@ type vocabResponse struct {
 	Statuses       []vocabStatus    `json:"statuses"`
 	ApprovalStates []vocabItem      `json:"approval_states"`
 	Attachments    vocabAttachments `json:"attachments"`
+	// Environments は一覧で見分ける環境。設定の show_environment が無ければ空（部品は欄を出さない）。
+	Environments []vocabItem `json:"environments"`
+	// Categories はこのアプリの区分。設定に無ければ空（部品は欄を出さない）。
+	Categories []vocabItem `json:"categories"`
 }
 
-// handleVocab は GET /v1/vocab。合言葉は要る（範囲は関係しない）。
+// handleVocab は GET /v1/vocab。合言葉は要る。環境と区分は、その合言葉のアプリのもの。
 func (s *Server) handleVocab(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respond.Error(w, http.StatusMethodNotAllowed, respond.InvalidRequest)
 		return
 	}
-	if c := s.authorizeCaller(w, r); c == nil {
+	c := s.authorizeCaller(w, r)
+	if c == nil {
 		return
 	}
 	q := r.URL.Query()
@@ -71,7 +76,16 @@ func (s *Server) handleVocab(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, respond.InvalidRequest)
 		return
 	}
-	respond.JSON(w, http.StatusOK, s.vocab(lang))
+	out := s.vocab(lang)
+	if c.scope.ShowEnvironment {
+		for _, v := range c.app.Envs {
+			out.Environments = append(out.Environments, vocabItem{ID: v, Label: s.cfg.Label(lang, v)})
+		}
+	}
+	for _, v := range c.scope.Categories {
+		out.Categories = append(out.Categories, vocabItem{ID: v, Label: s.cfg.Label(lang, v)})
+	}
+	respond.JSON(w, http.StatusOK, out)
 }
 
 func (s *Server) vocab(lang string) vocabResponse {
@@ -81,6 +95,8 @@ func (s *Server) vocab(lang string) vocabResponse {
 		Kinds:          make([]vocabKind, 0, len(cfg.Kinds.Values)),
 		Statuses:       make([]vocabStatus, 0, len(cfg.Statuses.Values)),
 		ApprovalStates: make([]vocabItem, 0, len(cfg.Approvals.Values)),
+		Environments:   []vocabItem{},
+		Categories:     []vocabItem{},
 	}
 	for _, k := range cfg.Kinds.Values {
 		out.Kinds = append(out.Kinds, vocabKind{

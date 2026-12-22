@@ -557,3 +557,28 @@ test('報告の窓の見出しに、これまでの一覧へ移る文言があ�
   assert.ok(t.headList.includes('一覧'));
   assert.notEqual(t.headList, t.openList);
 });
+
+test('buildCasePayload は選んだ区分だけを送り、無ければ欄を付けない', () => {
+  assert.equal(c.buildCasePayload({ kind: 'bug', title: 'a', category: 'sales' }, {}).category, 'sales');
+  assert.equal('category' in c.buildCasePayload({ kind: 'bug', title: 'a', category: '' }, {}), false);
+  assert.equal('category' in c.buildCasePayload({ kind: 'bug', title: 'a' }, {}), false);
+});
+
+test('listQuery は選んだ条件と続きの位置だけを送る', () => {
+  assert.deepEqual(c.listQuery({ environment: '', category: '' }, ''), {});
+  assert.deepEqual(c.listQuery({ environment: 'staging', category: 'sales' }, '12'), { environment: 'staging', category: 'sales', cursor: '12' });
+  assert.deepEqual(c.listQuery(null, null), {});
+});
+
+test('sameScreenQuery は環境を見分ける台帳でだけ、環境で絞る', () => {
+  const vocab = { environments: [{ id: 'production', label: '本番' }, { id: 'staging', label: '検証' }] };
+  assert.deepEqual(c.sameScreenQuery('s1', 'staging', vocab), { screen_id: 's1', open: 1, environment: 'staging' });
+  assert.deepEqual(c.sameScreenQuery('s1', 'unknown', vocab), { screen_id: 's1', open: 1 });
+  assert.deepEqual(c.sameScreenQuery('s1', 'staging', { environments: [] }), { screen_id: 's1', open: 1 });
+  assert.deepEqual(c.sameScreenQuery('s1', 'staging', null), { screen_id: 's1', open: 1 });
+});
+
+test('vocabChoices は欄の無い前の版の台帳でも壊れない', () => {
+  assert.deepEqual(c.vocabChoices(undefined), []);
+  assert.deepEqual(c.vocabChoices([null, { id: '' }, { id: 'a' }, { id: 'b', label: 'B' }]), [{ id: 'a', label: 'a' }, { id: 'b', label: 'B' }]);
+});
