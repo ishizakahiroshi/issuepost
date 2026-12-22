@@ -1422,17 +1422,29 @@
       countEl.textContent = fmt(t.imagesCount, { n: state.files.length, max: limits.maxFiles });
     }
 
+    // 縮小表示は data: で出す。blob: は、置いた画面の CSP の img-src が許していないことがある。
+    function showThumb(img, file) {
+      if (urls.has(file)) {
+        img.src = urls.get(file);
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function () {
+        if (!state.files.includes(file)) return; // 読んでいるあいだに外された
+        urls.set(file, reader.result);
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
     function renderThumbs() {
       thumbs.textContent = '';
       state.files.forEach(function (file, i) {
-        let url = urls.get(file);
-        if (!url) {
-          url = URL.createObjectURL(file);
-          urls.set(file, url);
-        }
         const n = i + 1;
+        const img = h('img', { alt: fmt(t.thumbAlt, { i: n }) });
+        showThumb(img, file);
         thumbs.appendChild(h('li', { class: 'issuepost-thumb' },
-          h('img', { src: url, alt: fmt(t.thumbAlt, { i: n }) }),
+          img,
           h('button', {
             type: 'button',
             class: 'issuepost-thumb-remove',
@@ -1460,8 +1472,6 @@
       const index = state.files.indexOf(file);
       if (index < 0 || d.busy || state.sent) return;
       state.files.splice(index, 1);
-      const url = urls.get(file);
-      if (url) URL.revokeObjectURL(url);
       urls.delete(file);
       renderThumbs();
       showMsg(imageMsg, '');
@@ -1471,7 +1481,6 @@
     }
 
     d.cleanups.push(function () {
-      urls.forEach(function (u) { URL.revokeObjectURL(u); });
       urls.clear();
     });
 
