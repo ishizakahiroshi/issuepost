@@ -95,6 +95,9 @@ type patchRequest struct {
 	// Resend は最後の知らせを送り直す。**ほかの項目と一緒には書けない。**
 	// 新しい道にしないのは、中継の口が道を一覧で通すため（道を増やすと、載せているアプリ全部を直すことになる）。
 	Resend bool `json:"resend"`
+	// ResendApproval は、承認待ちの案件の「承認をお願いします」を、いま承認できる人へ送り直す。
+	// これも、ほかの項目と一緒には書けない。
+	ResendApproval bool `json:"resend_approval"`
 
 	// ActorRef は変えた人。自動で変わるもの（期限切れの繰り上げなど）では空でよい。
 	// **身元のヘッダーがあるときは捨てて、ヘッダーの人にする。**
@@ -102,6 +105,15 @@ type patchRequest struct {
 	// Note は理由。却下の理由などが入り、この変更で残る経緯の行すべてに付く。
 	Note string `json:"note"`
 }
+
+// resendWhat は、送り直しだけの要求で何を送り直すか。
+type resendWhat int
+
+const (
+	resendNone     resendWhat = iota
+	resendNotice              // 報告した側への最後の知らせ
+	resendApproval            // 承認できる人へのお願い
+)
 
 // handlePatchCase は PATCH /v1/cases/{number}。
 func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number string) {
@@ -117,8 +129,12 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		respond.Error(w, status, code)
 		return
 	}
-	if resend {
+	switch resend {
+	case resendNotice:
 		s.handleResend(w, r, c, number, ch.ActorRef)
+		return
+	case resendApproval:
+		s.handleResendApproval(w, r, c, number, ch.ActorRef)
 		return
 	}
 	// 身元があるときの書き換えは役割で止める（取り決め 1）。
@@ -209,12 +225,8 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	}
 	respond.JSON(w, http.StatusOK, item)
 
-	// 承認待ちになったら、承認できる人へ知らせる。種別を付けたときも、承認待ちへ戻したときも。
-	// 終わった案件の種別を後から整えたときは、もう決めることが無いので知らせない。
-	for _, e := range events {
-		if e.Type == store.EventApproval && e.To == s.cfg.Approvals.Initial && !s.cfg.Statuses.IsTerminal(got.Status) {
-			s.askApproval(c, got.ID, e.ID, ch.ActorRef)
-		}
+	if id, ask := s.needsApprovalNow(got, events); ask {
+		s.askApproval(c, got.ID, id, ch.ActorRef)
 	}
 
 	// 状態・承認・担当が実際に変わったときと、返事を足したときだけ知らせる。期日だけの変更と、
@@ -241,6 +253,27 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	}
 }
 
+// needsApprovalNow は、この変更で承認できる人へお願いするかと、もとになった経緯の行を返す。
+//
+// お願いするのは、承認待ちになったとき（種別を付けた・承認待ちへ戻した）と、承認待ちのまま
+// 終わっていた案件を開き直したとき。終わった案件の種別を後から整えただけなら、決めることが無い。
+func (s *Server) needsApprovalNow(got store.Case, events []store.AppliedEvent) (uint64, bool) {
+	if got.ApprovalState != s.cfg.Approvals.Initial || s.cfg.Statuses.IsTerminal(got.Status) {
+		return 0, false
+	}
+	for _, e := range events {
+		switch e.Type {
+		case store.EventApproval:
+			return e.ID, true
+		case store.EventStatus:
+			if s.cfg.Statuses.IsTerminal(e.From) {
+				return e.ID, true
+			}
+		}
+	}
+	return 0, false
+}
+
 // noticeable は、報告した人へ知らせる経緯だけを残す。
 func noticeable(events []store.AppliedEvent) []store.AppliedEvent {
 	out := make([]store.AppliedEvent, 0, len(events))
@@ -257,6 +290,9 @@ func noticeable(events []store.AppliedEvent) []store.AppliedEvent {
 //
 // 誰が承認できるかは、アプリが要求ごとに渡す（[HeaderApprovers]）。渡さないアプリでは送らない。
 func (s *Server) askApproval(c *caller, caseID, eventID uint64, actor string) {
+	if c.id.approversDropped > 0 {
+		s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("error", "approvers_dropped"), oplog.Int("count", c.id.approversDropped))
+	}
 	if len(c.id.approvers) == 0 {
 		return
 	}
@@ -269,7 +305,7 @@ func (s *Server) askApproval(c *caller, caseID, eventID uint64, actor string) {
 // handleResend は、最後の知らせを送り直す。operate の役割が要る。
 //
 // 送るのは、報告した側へ最後に知らせた出来事で、結果も同じ出来事の行として残る
-// （届けば、前の「送れなかった」は数えなくなる）。承認のお願いは送り直さない。
+// （届けば、前の「送れなかった」は数えなくなる）。承認のお願いは [Server.handleResendApproval]。
 func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller, number, actor string) {
 	if !s.require(w, c, RoleOperate) {
 		return
@@ -308,37 +344,65 @@ func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller,
 	})
 }
 
+// handleResendApproval は、承認待ちの案件のお願いを、いま承認できる人へ送り直す。
+//
+// 承認待ちでない・終わっている・承認できる人が渡っていないときは、送る相手がいないので 409。
+func (s *Server) handleResendApproval(w http.ResponseWriter, r *http.Request, c *caller, number, actor string) {
+	if !s.require(w, c, RoleOperate) {
+		return
+	}
+	if c.id.present {
+		actor = c.id.person
+	}
+	kase, found, err := s.ledger.GetCase(r.Context(), c.filter(), number)
+	switch {
+	case err != nil:
+		s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("error", errLedgerUnavailable))
+		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+		return
+	case !found:
+		respond.Error(w, http.StatusNotFound, errNotFound)
+		return
+	case kase.ApprovalState != s.cfg.Approvals.Initial, s.cfg.Statuses.IsTerminal(kase.Status), len(c.id.approvers) == 0:
+		respond.Error(w, http.StatusConflict, errNothingToResend)
+		return
+	}
+	s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("op", "resend_approval"), oplog.Str("number", kase.Number))
+	respond.JSON(w, http.StatusOK, toItem(kase, true))
+	s.askApproval(c, kase.ID, 0, actor)
+}
+
 // decodeChanges は本文を読んで検証し、変更の形にする。code が空なら成功。
 // resend は送り直しだけの要求で、そのとき変更は空。
 //
 // **値は設定の一覧に対して検査する**（設計文書 §2）。一覧に無い状態を受けると、
 // 誰待ちの集計にも、終端かどうかの判定にも入らない行ができる。
-func (s *Server) decodeChanges(r *http.Request) (store.Changes, bool, int, respond.Code) {
+func (s *Server) decodeChanges(r *http.Request) (store.Changes, resendWhat, int, respond.Code) {
 	var req patchRequest
 	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRequestBytes))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return store.Changes{}, false, http.StatusRequestEntityTooLarge, errBodyTooLong
+			return store.Changes{}, resendNone, http.StatusRequestEntityTooLarge, errBodyTooLong
 		}
-		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
 
 	// 状態・承認・種別・区分は空にできない（列が NOT NULL）。null を受けたらそこで弾く。
 	if req.Status.null || req.ApprovalState.null || req.Reply.null || req.Kind.null || req.Category.null {
-		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
 	if req.Status.set && !s.cfg.Statuses.Has(req.Status.value) {
-		return store.Changes{}, false, http.StatusBadRequest, errUnknownStatus
+		return store.Changes{}, resendNone, http.StatusBadRequest, errUnknownStatus
 	}
 	if req.ApprovalState.set && !s.cfg.Approvals.Has(req.ApprovalState.value) {
-		return store.Changes{}, false, http.StatusBadRequest, errUnknownApproval
+		return store.Changes{}, resendNone, http.StatusBadRequest, errUnknownApproval
 	}
 
 	for _, d := range []nullable{req.PromisedDue, req.HoldUntil} {
 		if d.set && !d.null && !isDate(d.value) {
-			return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+			return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 		}
 	}
 	// 保留の解除期限は、承認が保留のときだけ持てる。
@@ -346,25 +410,25 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, bool, int, respo
 	// 1 回目と 2 回目の間に期限の無い保留ができる。
 	if req.HoldUntil.set && !req.HoldUntil.null {
 		if !req.ApprovalState.set || req.ApprovalState.value != s.cfg.Approvals.Hold {
-			return store.Changes{}, false, http.StatusBadRequest, errHoldWithoutHoldState
+			return store.Changes{}, resendNone, http.StatusBadRequest, errHoldWithoutHoldState
 		}
 	}
 
 	if utf8.RuneCountInString(req.ActorRef) > maxRefRunes || !isPrintable(req.ActorRef) ||
 		utf8.RuneCountInString(req.Note) > maxNoteRunes {
-		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
 	if req.Reply.set {
 		if req.Reply.value == "" {
-			return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+			return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 		}
 		if len(req.Reply.value) > maxBodyBytes {
-			return store.Changes{}, false, http.StatusRequestEntityTooLarge, errBodyTooLong
+			return store.Changes{}, resendNone, http.StatusRequestEntityTooLarge, errBodyTooLong
 		}
 	}
 	// 担当を外すのは null。空文字を「外す」と読むと、書き損じた値で担当が消える。
 	if req.AssigneeRef.set && !req.AssigneeRef.null && !isRef(req.AssigneeRef.value) {
-		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
 
 	ch := store.Changes{
@@ -385,17 +449,20 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, bool, int, respo
 		terminal := s.cfg.Statuses.IsTerminal(req.Status.value)
 		ch.Terminal = &terminal
 	}
-	if req.Resend {
-		if !ch.Empty() || req.Note != "" {
-			return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+	if req.Resend || req.ResendApproval {
+		if !ch.Empty() || req.Note != "" || (req.Resend && req.ResendApproval) {
+			return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 		}
-		return ch, true, 0, ""
+		if req.ResendApproval {
+			return ch, resendApproval, 0, ""
+		}
+		return ch, resendNotice, 0, ""
 	}
 	if ch.Empty() {
 		// 変えるものが 1 つも無い。受けると、何も起きないのに 200 が返る。
-		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
-	return ch, false, 0, ""
+	return ch, resendNone, 0, ""
 }
 
 // personRequest は POST /v1/cases/{number}/people の本文。

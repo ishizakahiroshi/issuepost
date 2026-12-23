@@ -362,14 +362,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			out.Header.Set(HeaderReadTenants, strings.Join(reads, ","))
 		}
 		// 承認できる人はただの宛先なので、送れない値が混じっていても要求は止めず、その人だけを外す。
-		var approvers []string
-		for _, p := range id.Approvers {
-			if p = strings.TrimSpace(p); p != "" && headerSafe(p) && !strings.Contains(p, ",") {
-				approvers = append(approvers, p)
+		if mayAskApproval(r.Method, rest) {
+			if list := approverList(id.Approvers); list != "" {
+				out.Header.Set(HeaderApprovers, list)
 			}
-		}
-		if len(approvers) > 0 {
-			out.Header.Set(HeaderApprovers, strings.Join(approvers, ","))
 		}
 	}
 
@@ -562,6 +558,31 @@ func bodyReader(b []byte) io.Reader {
 }
 
 // match はメソッドと道に合う口を返す。無ければ nil。
+// maxApprovers は、承認できる人として送る数の上限（台帳の上限と同じ）。
+const maxApprovers = 50
+
+// mayAskApproval は、案件が承認待ちになりうる要求か（報告と、案件の変更）。
+func mayAskApproval(method, path string) bool {
+	return method == http.MethodPatch || (method == http.MethodPost && path == "v1/cases")
+}
+
+// approverList は承認できる人をヘッダーの値にする。送れない値・重なり・上限を超えた分は外す。
+func approverList(refs []string) string {
+	var out []string
+	seen := map[string]bool{}
+	for _, p := range refs {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] || !headerSafe(p) || strings.Contains(p, ",") {
+			continue
+		}
+		seen[p] = true
+		if out = append(out, p); len(out) == maxApprovers {
+			break
+		}
+	}
+	return strings.Join(out, ",")
+}
+
 func match(method, path string) *route {
 	parts := strings.Split(path, "/")
 	for i := range routes {

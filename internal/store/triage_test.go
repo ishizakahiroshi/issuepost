@@ -45,6 +45,9 @@ func TestTriageStaysOutOfReporterViews(t *testing.T) {
 	if !strings.Contains(unreadSQL, "e.event_type NOT IN ('kind','category','"+eventApprovalFollow+"')") {
 		t.Error("種別の付け直しで未読が付く")
 	}
+	if !strings.Contains(approvalNotifySQL, "d.trigger_type = 'approval_request'") {
+		t.Error("お願いの結果に、ほかの知らせが混ざる")
+	}
 	for name, c := range map[string]struct {
 		sql  string
 		want int

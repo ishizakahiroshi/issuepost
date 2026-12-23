@@ -171,9 +171,6 @@ func (s *Server) authorizeCaller(w http.ResponseWriter, r *http.Request) *caller
 		respond.Error(w, status, code)
 		return nil
 	}
-	if id.approversDropped > 0 {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", "approvers_dropped"), oplog.Int("count", id.approversDropped))
-	}
 	return &caller{app: app, scope: scope, id: id}
 }
 

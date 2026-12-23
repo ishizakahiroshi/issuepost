@@ -195,6 +195,40 @@ func (s *Store) NotifyStates(ctx context.Context, ids []uint64) (map[uint64]Noti
 	return out, nil
 }
 
+// approvalNotifySQL は、承認できる人へのお願いの結果を、人ごとの最新の 1 行で引く。
+// 宛先の無い行（送る前に捨てた分）は、後にお願いを送っていれば数えない。
+const approvalNotifySQL = `
+SELECT d.result, d.attempted_at FROM notify_deliveries d
+ WHERE d.case_id = ? AND d.trigger_type = 'approval_request'
+   AND NOT EXISTS (
+     SELECT 1 FROM notify_deliveries o
+      WHERE o.case_id = d.case_id AND o.trigger_type = d.trigger_type AND o.id > d.id
+        AND (d.person_ref IS NULL OR o.person_ref = d.person_ref))`
+
+// ApprovalNotifyState は承認のお願いの結果を返す。一度もお願いしていなければ State が空。
+func (s *Store) ApprovalNotifyState(ctx context.Context, caseID uint64) (NotifyState, error) {
+	var out NotifyState
+	rows, err := s.db.QueryContext(ctx, approvalNotifySQL, caseID)
+	if err != nil {
+		return NotifyState{}, fmt.Errorf("store: お願いの結果を引けない")
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			result string
+			at     time.Time
+		)
+		if err := rows.Scan(&result, &at); err != nil {
+			return NotifyState{}, fmt.Errorf("store: お願いの結果を読めない")
+		}
+		out = out.with(result, at)
+	}
+	if err := rows.Err(); err != nil {
+		return NotifyState{}, fmt.Errorf("store: お願いの結果を読み切れない")
+	}
+	return out, nil
+}
+
 // with は 1 件ぶんの結果を足す。試行済み失敗と未試行を区別する。
 func (n NotifyState) with(result string, at time.Time) NotifyState {
 	state := NotifyFailed

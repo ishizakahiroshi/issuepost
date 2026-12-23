@@ -29,7 +29,7 @@ func triageHarness(t *testing.T) (*harness, *fakeNotifier) {
 	t.Helper()
 	h, n := newNotifyHarness(t, triageTOML(triageLines))
 	h.ledger.itemFound = true
-	h.ledger.item = store.Case{ID: 41, Number: "app_one-41"}
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41", Status: "new", ApprovalState: "pending"}
 	return h, n
 }
 
@@ -255,5 +255,84 @@ func TestApproversAreTrimmed(t *testing.T) {
 	}
 	if log := h.logs.String(); !strings.Contains(log, "approvers_dropped") || !strings.Contains(log, "count=2") || strings.Contains(log, "u-bad") {
 		t.Errorf("落とした数が残っていない: %s", log)
+	}
+}
+
+// 承認待ちのまま終わっていた案件を開き直したら、お願いを送る。2 つ同時に変えても 1 通。
+func TestReopenedCaseAsksAgain(t *testing.T) {
+	h, n := triageHarness(t)
+	for name, c := range map[string]struct {
+		events   []store.AppliedEvent
+		approval string
+		want     int
+	}{
+		"開き直した":      {[]store.AppliedEvent{{ID: 9, Type: store.EventStatus, From: "done", To: "new"}}, "pending", 1},
+		"開き直した・承認済み": {[]store.AppliedEvent{{ID: 9, Type: store.EventStatus, From: "done", To: "new"}}, "approved", 0},
+		"進めただけ":      {[]store.AppliedEvent{{ID: 9, Type: store.EventStatus, From: "investigated", To: "new"}}, "pending", 0},
+		"種別と一緒に開き直した": {[]store.AppliedEvent{
+			{ID: 7, Type: store.EventKind, From: "bug", To: "request"},
+			{ID: 8, Type: store.EventApproval, From: "not_required", To: "pending", Follows: true},
+			{ID: 9, Type: store.EventStatus, From: "done", To: "new"}}, "pending", 1},
+	} {
+		n.events = nil
+		h.ledger.events = c.events
+		h.ledger.item.ApprovalState = c.approval
+		h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"status":"new"}`,
+			HeaderPerson, person, HeaderRoles, "operate", HeaderApprovers, approvers)
+		asks := 0
+		for _, e := range n.events {
+			if e.Trigger == notify.TriggerApprovalRequest {
+				asks++
+			}
+		}
+		if asks != c.want {
+			t.Errorf("%s: お願いが %d 通（%d のはず）", name, asks, c.want)
+		}
+	}
+}
+
+// 承認のお願いは、届いたかを運営側だけに見せ、いま承認できる人へ送り直せる。
+func TestApprovalRequestResultAndResend(t *testing.T) {
+	h, n := triageHarness(t)
+	h.ledger.approvalNotify = store.NotifyState{State: store.NotifyFailed}
+	see := func(roles string) bool {
+		w := h.as(http.MethodGet, "/v1/cases/app_one-41", keyAppOne, "", HeaderPerson, person, HeaderRoles, roles)
+		if w.Code != http.StatusOK {
+			t.Fatalf("詳細が開けない: %d", w.Code)
+		}
+		return strings.Contains(w.Body.String(), `"approval_notify":{"state":"failed"`)
+	}
+	if !see("operate") || see("approve") || see("") {
+		t.Error("お願いの結果を見せる相手が違う")
+	}
+	send := func(body string, headers ...string) int {
+		n.events = nil
+		return h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, body, append([]string{HeaderPerson, person}, headers...)...).Code
+	}
+	const again = `{"resend_approval":true}`
+	if got := send(again, HeaderRoles, "operate", HeaderApprovers, "u-2002"); got != http.StatusOK || len(n.events) != 1 ||
+		n.events[0].Trigger != notify.TriggerApprovalRequest || strings.Join(n.events[0].To, ",") != "u-2002" {
+		t.Errorf("送り直しが違う: %d %+v", got, n.events)
+	}
+	if got := send(again, HeaderRoles, "approve", HeaderApprovers, "u-2002"); got != http.StatusForbidden {
+		t.Errorf("operate の無い人が送り直せる: %d", got)
+	}
+	if got := send(again, HeaderRoles, "operate"); got != http.StatusConflict {
+		t.Errorf("相手がいないのに受けた: %d", got)
+	}
+	for _, bad := range []string{`{"resend_approval":true,"resend":true}`, `{"resend_approval":true,"status":"done"}`} {
+		if got := send(bad, HeaderRoles, "operate", HeaderApprovers, "u-2002"); got != http.StatusBadRequest {
+			t.Errorf("%s が %d", bad, got)
+		}
+	}
+	for _, c := range []store.Case{{ID: 41, Status: "new", ApprovalState: "approved"}, {ID: 41, Status: "done", ApprovalState: "pending"}} {
+		h.ledger.item = c
+		if got := send(again, HeaderRoles, "operate", HeaderApprovers, "u-2002"); got != http.StatusConflict || len(n.events) != 0 {
+			t.Errorf("%+v: 決めることが無いのに受けた: %d", c, got)
+		}
+	}
+	h.ledger.item = store.Case{ID: 41, Status: "new", ApprovalState: "approved"}
+	if see("operate") {
+		t.Error("承認が済んだ案件にお願いの結果を出している")
 	}
 }

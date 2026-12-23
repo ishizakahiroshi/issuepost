@@ -149,6 +149,11 @@
       notifyAt: '{state}（{at}）',
       resend: 'もう一度送る',
       resent: 'もう一度送りました。結果は「通知」の欄に出ます。',
+      // 承認できる人へのお願いの結果（承認待ちのあいだ、運営側だけに出す）
+      askStates: { sent: 'お願いは送信済み', failed: 'お願いが届いていない人がいます', not_attempted: 'お願いを送れていません', off: '承認する人が、知らせを受け取らない設定です' },
+      askAgain: 'もう一度お願いする',
+      askedAgain: 'もう一度お願いしました。結果は「承認」の欄に出ます。',
+      askFailed: 'お願いを送れませんでした。',
       resendFailed: 'もう一度送れませんでした。',
       statusLabel: '状態',
       approvalLabel: '承認',
@@ -482,6 +487,7 @@
       else if (typeof v === 'string') out[key] = v;
     });
     if (src.resend === true) out.resend = true; // 最後の知らせを送り直す（ほかの欄と一緒には送らない）
+    if (src.resend_approval === true) out.resend_approval = true; // 承認のお願いを送り直す（同じ）
     return out;
   }
 
@@ -529,6 +535,15 @@
     if (!n || typeof n.state !== 'string') return '';
     const state = hasOwn(t.notifyStates, n.state) ? t.notifyStates[n.state] : n.state;
     const at = withTime ? formatDateTime(n.at) : '';
+    return at ? fmt(t.notifyAt, { state: state, at: at }) : state;
+  }
+
+  /** 承認できる人へのお願いの結果を言葉にする。台帳が運営側にだけ、承認待ちのあいだ返す欄。無ければ空。 */
+  function askStateText(c, t) {
+    const n = c && c.approval_notify && typeof c.approval_notify === 'object' ? c.approval_notify : null;
+    if (!n || typeof n.state !== 'string') return '';
+    const state = hasOwn(t.askStates, n.state) ? t.askStates[n.state] : n.state;
+    const at = formatDateTime(n.at);
     return at ? fmt(t.notifyAt, { state: state, at: at }) : state;
   }
 
@@ -922,6 +937,7 @@
     restorableChoice: restorableChoice,
     notifyStateText: notifyStateText,
     notifyFailedText: notifyFailedText,
+    askStateText: askStateText,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
     isEditableTarget: isEditableTarget,
@@ -1814,6 +1830,8 @@
       picked: {},
       // 詳細の、まだ送っていない返事。種別や担当を変えると詳細を描き直すので、書きかけを消さないように持つ
       reply: '',
+      // 詳細の読み込みの世代。後から始めた読み込みがあれば、前の応答は捨てる（古い値に戻さない）
+      detailGeneration: 0,
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
@@ -2098,6 +2116,7 @@
 
     async function openDetail(number) {
       view.openNumber = number;
+      const generation = view.detailGeneration += 1;
       delete view.picked[number];
       view.reply = '';
       listView.hidden = true;
@@ -2109,14 +2128,15 @@
       showMsg(msg, t.loading);
       backBtn.focus();
       const res = await api('GET', casePath(number));
-      if (current !== d || view.openNumber !== number || detailView.hidden) return;
+      const stale = function () { return current !== d || view.openNumber !== number || detailView.hidden; };
+      if (stale()) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
-        showMsg(msg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        if (generation === view.detailGeneration) showMsg(msg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
         return;
       }
-      await fillDetailNames(res.data);
-      if (current !== d || view.openNumber !== number || detailView.hidden) return;
-      renderDetail(res.data, '');
+      if (generation === view.detailGeneration) await fillDetailNames(res.data);
+      if (stale()) return;
+      if (generation === view.detailGeneration) renderDetail(res.data, '');
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
         if (r.ok) view.unread.delete(number);
@@ -2124,8 +2144,10 @@
     }
 
     async function reloadDetail(number, okMessage, focusKey) {
+      const generation = view.detailGeneration += 1;
+      const stale = function () { return current !== d || view.openNumber !== number || detailView.hidden || generation !== view.detailGeneration; };
       const res = await api('GET', casePath(number));
-      if (current !== d || view.openNumber !== number || detailView.hidden) return;
+      if (stale()) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
         renderDetail(null, '');
         return;
@@ -2133,7 +2155,7 @@
       // 一覧の行も新しい値にする
       view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
       await fillDetailNames(res.data);
-      if (current !== d || view.openNumber !== number || detailView.hidden) return;
+      if (stale()) return;
       renderDetail(res.data, okMessage, focusKey);
     }
 
@@ -2163,7 +2185,7 @@
         [t.colNumber, c.number],
         [t.colKind, labelFor(knownKinds(vocab), c.kind)],
         [t.colStatus, statusCell],
-        [t.colApproval, labelFor(vocab && vocab.approval_states, c.approval_state)],
+        [t.colApproval, approvalCell(c)],
         [t.colWaiting, waitingLabel(vocab, c.status, t)],
         [t.colAssignee, personLabel(c.assignee_ref, view.people.names, me && me.person, t, t.noAssignee)],
         [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
@@ -2172,7 +2194,7 @@
       shownExtras().forEach(function (x, i) { rowsDl.splice(1 + i, 0, [x.col, labelFor(x.list(), x.value(c)) || t.none]); });
       if (seesNotify) {
         rowsDl.splice(3 + shownExtras().length, 0, [t.colNotify, mark
-          ? h('div', { class: 'issuepost-inline' }, mark, button(t.resend, { small: true, onclick: function () { guard(resend(c.number)); } }))
+          ? h('div', { class: 'issuepost-inline' }, mark, button(t.resend, { small: true, onclick: function () { guard(resend(c.number, { resend: true }, t.resent, t.resendFailed)); } }))
           : t.notifyNever]);
       }
       if (typeof c.people === 'number' && c.people > 0) rowsDl.push([t.colPeople, String(c.people)]);
@@ -2233,18 +2255,30 @@
       (target || heading).focus();
     }
 
-    /** 最後の知らせを送り直す。送るのは台帳の裏の流れなので、少し待ってから結果を読み直す。 */
-    async function resend(number) {
+    /** 承認の欄。運営側には、承認できる人へのお願いが届いたかと、頼み直すボタンを添える。 */
+    function approvalCell(c) {
+      const label = labelFor(view.vocab && view.vocab.approval_states, c.approval_state);
+      const ask = askStateText(c, t);
+      if (!ask) return label;
+      const bad = c.approval_notify.state === 'failed' || c.approval_notify.state === 'not_attempted';
+      return h('div', { class: 'issuepost-inline' },
+        h('span', { text: label }),
+        h('span', { class: bad ? 'issuepost-notify-bad' : null, text: ask }),
+        button(t.askAgain, { small: true, onclick: function () { guard(resend(c.number, { resend_approval: true }, t.askedAgain, t.askFailed)); } }));
+    }
+
+    /** 知らせかお願いを送り直す。送るのは台帳の裏の流れなので、少し待ってから結果を読み直す。 */
+    async function resend(number, what, okText, failText) {
       lockControls(d, true);
-      const res = await api('PATCH', casePath(number), { json: buildPatchBody({ resend: true }) });
+      const res = await api('PATCH', casePath(number), { json: buildPatchBody(what) });
       if (res.ok) await delay(1500);
       lockControls(d, false);
       if (current !== d) return;
       if (!res.ok) {
-        showMsg(detailMsg(), [t.resendFailed, errorMessage(res, t)], 'error');
+        showMsg(detailMsg(), [failText, errorMessage(res, t)], 'error');
         return;
       }
-      await reloadDetail(number, t.resent);
+      await reloadDetail(number, okText);
     }
 
     let detailMsgArea = null;

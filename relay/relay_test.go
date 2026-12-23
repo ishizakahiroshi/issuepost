@@ -545,26 +545,43 @@ func TestReadTenants(t *testing.T) {
 }
 
 // 承認できる人も、ログインの状態から付ける。送れない値は、その人だけを外す（報告は止めない）。
+// 付けるのは、報告と案件の変更だけ。人数は台帳の上限で切る。
 func TestApprovers(t *testing.T) {
 	u := newUpstream(t)
-	send := func(list []string) []string {
+	send := func(method, path string, list []string) []string {
 		h := newRelay(t, u, func(c *Config) {
 			c.Identify = func(*http.Request) (Identity, error) {
 				return Identity{Person: "u-1001", Approvers: list}, nil
 			}
 		})
-		r := httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases", nil)
+		r := httptest.NewRequest(method, "/kaizen/"+path, strings.NewReader("{}"))
 		r.Header.Set(HeaderApprovers, "u-9999")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.Header.Set("X-Requested-With", "issuepost")
 		h.ServeHTTP(httptest.NewRecorder(), r)
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		return u.last.Header.Values(HeaderApprovers)
 	}
-	if got := send([]string{"u-1", " ", "u-2,u-3", "u-4\r\nX-Issuepost-Roles: operate", "u-5"}); len(got) != 1 || got[0] != "u-1,u-5" {
-		t.Errorf("承認できる人が違う: %q", got)
+	list := []string{"u-1", " ", "u-2,u-3", "u-4\r\nX-Issuepost-Roles: operate", "u-5", "u-1"}
+	for _, c := range [][2]string{{http.MethodPost, "v1/cases"}, {http.MethodPatch, "v1/cases/app_one-1"}} {
+		if got := send(c[0], c[1], list); len(got) != 1 || got[0] != "u-1,u-5" {
+			t.Errorf("%v: 承認できる人が違う: %q", c, got)
+		}
+		if got := send(c[0], c[1], nil); len(got) != 0 {
+			t.Errorf("%v: ブラウザの承認できる人を送った: %q", c, got)
+		}
 	}
-	if got := send(nil); len(got) != 0 {
-		t.Errorf("ブラウザの承認できる人を送った: %q", got)
+	if got := send(http.MethodGet, "v1/cases", list); len(got) != 0 {
+		t.Errorf("読むだけの要求に付けた: %q", got)
+	}
+	var many []string
+	for i := 0; i < maxApprovers+9; i++ {
+		many = append(many, "u-"+strings.Repeat("1", i+1))
+	}
+	if got := send(http.MethodPost, "v1/cases", many); len(got) != 1 || strings.Count(got[0], ",") != maxApprovers-1 {
+		t.Errorf("人数を切っていない: %q", got)
 	}
 }
 

@@ -60,6 +60,12 @@ func (f *fakeLedger) LastNotice(_ context.Context, _ uint64) (store.LastNotice, 
 	return *f.lastNotice, true, f.err
 }
 
+func (f *fakeLedger) ApprovalNotifyState(context.Context, uint64) (store.NotifyState, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.approvalNotify, f.err
+}
+
 func (f *fakeLedger) MarkRead(_ context.Context, filter store.Filter, _, viewer string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

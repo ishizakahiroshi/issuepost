@@ -650,3 +650,13 @@ test('このアプリで選べない種別も、言葉で見せて承認の要�
   assert.deepEqual(c.knownKinds({ kinds: vocab.kinds }), vocab.kinds);
   assert.deepEqual(c.knownKinds(null), []);
 });
+
+test('承認のお願いの結果は、台帳が返したときだけ言葉にする', () => {
+  assert.equal(c.askStateText({ approval_notify: { state: 'sent', at: '' } }, t), t.askStates.sent);
+  assert.equal(c.askStateText({ approval_notify: { state: 'failed' } }, t), t.askStates.failed);
+  assert.equal(c.askStateText({}, t), '');
+  assert.equal(c.askStateText({ approval_notify: 'x' }, t), '');
+  assert.equal(c.askStateText(null, t), '');
+  assert.deepEqual(c.buildPatchBody({ resend_approval: true }), { resend_approval: true });
+  assert.deepEqual(c.buildPatchBody({ resend_approval: 'true' }), {});
+});

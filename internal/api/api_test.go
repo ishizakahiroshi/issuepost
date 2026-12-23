@@ -74,6 +74,8 @@ type fakeLedger struct {
 	notifyAsked  []uint64
 	notifyStates map[uint64]store.NotifyState
 	lastNotice   *store.LastNotice
+	// approvalNotify は承認のお願いの結果（空なら、お願いしていない）
+	approvalNotify store.NotifyState
 
 	// 「関わった案件だけ」の側。case_people にいる案件の id。
 	involved map[uint64]bool

@@ -247,6 +247,18 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 	}
 	d := toDetail(c, extras)
 	d.Notify = notified[c.ID]
+	// 承認待ちのあいだだけ、承認できる人へのお願いが届いたかを運営側に見せる。
+	if caller.seesNotify() && c.ApprovalState == s.cfg.Approvals.Initial {
+		st, err := s.ledger.ApprovalNotifyState(r.Context(), c.ID)
+		if err != nil {
+			s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
+		if st.State != "" {
+			d.ApprovalNotify = &deliveryView{State: st.State, At: st.At.UTC()}
+		}
+	}
 	if caller.involvedOnly() && !caller.isReporter(c) {
 		// 「同じです」を押した人にも、報告した人の識別子は見せない。
 		d.ReporterRef = ""
@@ -360,6 +372,9 @@ type caseDetail struct {
 	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
 	// 数え方は store の notifyFailedSQL のとおり。
 	NotifyFailed int `json:"notify_failed"`
+	// ApprovalNotify は、承認できる人へのお願いの結果。承認待ちのあいだ、運営側にだけ付ける。
+	// 一度もお願いしていなければ付けない。
+	ApprovalNotify *deliveryView `json:"approval_notify,omitempty"`
 }
 
 type replyView struct {

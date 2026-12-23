@@ -113,6 +113,7 @@ type Ledger interface {
 	// NotifyStates と LastNotice も同じ。範囲を確かめて引いた案件の id だけを渡す。
 	NotifyStates(ctx context.Context, ids []uint64) (map[uint64]store.NotifyState, error)
 	LastNotice(ctx context.Context, caseID uint64) (store.LastNotice, bool, error)
+	ApprovalNotifyState(ctx context.Context, caseID uint64) (store.NotifyState, error)
 	UpdateCase(ctx context.Context, f store.Filter, number string, ch store.Changes) (store.Case, []store.AppliedEvent, bool, error)
 	AddPerson(ctx context.Context, f store.Filter, number, reporterRef string) (added, found bool, err error)
 	AddReply(ctx context.Context, f store.Filter, number, body, authorRef string) (id, caseID uint64, found bool, err error)
