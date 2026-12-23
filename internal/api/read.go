@@ -247,8 +247,8 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 	}
 	d := toDetail(c, extras)
 	d.Notify = notified[c.ID]
-	// 承認待ちのあいだだけ、承認できる人へのお願いが届いたかを運営側に見せる。
-	if caller.seesNotify() && c.ApprovalState == s.cfg.Approvals.Initial {
+	// 承認待ちのあいだだけ、承認できる人へのお願いが届いたかを運営側に見せる（終わった案件では見せない）。
+	if caller.seesNotify() && c.ApprovalState == s.cfg.Approvals.Initial && !s.cfg.Statuses.IsTerminal(c.Status) {
 		st, err := s.ledger.ApprovalNotifyState(r.Context(), c.ID)
 		if err != nil {
 			s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))

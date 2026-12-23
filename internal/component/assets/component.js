@@ -187,6 +187,8 @@
       notifyEnabled: '案件が動いたら、知らせを受け取る',
       relayNote: '中継で届く人は、受け取り先を登録しなくても知らせが届きます。',
       relayLast: '中継での最後の結果: {result}（{at}）',
+      // 自分の受け取り先の欄を出さないアプリ向け。届け方が 1 つなので「中継」と言わない
+      lastNotice: '最後の知らせ: {result}（{at}）',
       endpointHeading: '自分の受け取り先',
       endpointNone: '登録していません。',
       endpointRegistered: '登録済み: 末尾 …{tail}',
@@ -2497,7 +2499,7 @@
         h('p', { class: 'issuepost-note issuepost-text', text: relayNote }),
       ]);
       if (s.relay && typeof s.relay === 'object' && s.relay.last_result) {
-        content.appendChild(h('p', { class: 'issuepost-note', text: fmt(t.relayLast, { result: deliveryLabel(s.relay.last_result, t), at: formatDateTime(s.relay.at) || t.none }) }));
+        content.appendChild(h('p', { class: 'issuepost-note', text: fmt(ownEndpoint ? t.relayLast : t.lastNotice, { result: deliveryLabel(s.relay.last_result, t), at: formatDateTime(s.relay.at) || t.none }) }));
       }
 
       const ep = s.endpoint && typeof s.endpoint === 'object' ? s.endpoint : null;

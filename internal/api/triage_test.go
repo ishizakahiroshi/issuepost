@@ -335,4 +335,8 @@ func TestApprovalRequestResultAndResend(t *testing.T) {
 	if see("operate") {
 		t.Error("承認が済んだ案件にお願いの結果を出している")
 	}
+	h.ledger.item = store.Case{ID: 41, Status: "done", ApprovalState: "pending"}
+	if see("operate") {
+		t.Error("終わった案件にお願いの結果を出している")
+	}
 }
