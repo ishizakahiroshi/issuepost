@@ -1,0 +1,237 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/ishizakahiroshi/doorpost/respond"
+
+	"github.com/ishizakahiroshi/issuepost/internal/notify"
+	"github.com/ishizakahiroshi/issuepost/internal/store"
+)
+
+// 種別を受け取った側が付ける設定。全体の一覧に 2 つ足し、範囲で使うものを絞る。
+func triageTOML(lines string) string {
+	return withOptions(strings.Replace(exampleTOML,
+		`values = ["bug", "request", "question", "note"]`,
+		`values = ["bug", "request", "question", "note", "unsorted", "spec"]`, 1), lines)
+}
+
+const triageLines = `kinds = ["unsorted", "bug", "request", "spec"]
+intake_kind = "unsorted"
+categories = ["sales", "stock"]`
+
+const approvers = "u-2001, u-2002,u-2001"
+
+func triageHarness(t *testing.T) (*harness, *fakeNotifier) {
+	t.Helper()
+	h, n := newNotifyHarness(t, triageTOML(triageLines))
+	h.ledger.itemFound = true
+	h.ledger.item = store.Case{ID: 41, Number: "app_one-41"}
+	return h, n
+}
+
+// 設定の間違いは起動で止める。
+func TestScopeKindsValidation(t *testing.T) {
+	for name, lines := range map[string]string{
+		"全体に無い種別":     `kinds = ["bug", "zzz"]`,
+		"同じ種別が 2 回":   `kinds = ["bug", "bug"]`,
+		"受ける種別が範囲に無い": "kinds = [\"bug\"]\nintake_kind = \"unsorted\"",
+		"受ける種別が全体に無い": `intake_kind = "zzz"`,
+		"受ける種別に承認が要る": `intake_kind = "request"`,
+	} {
+		if _, err := decode(t, triageTOML(lines)); err == nil {
+			t.Errorf("%s: 起動してしまう", name)
+		}
+	}
+	if _, err := decode(t, triageTOML(triageLines)); err != nil {
+		t.Errorf("正しい設定が通らない: %v", err)
+	}
+}
+
+// 種別は、その範囲で使うものだけが窓に渡り、受けられ、絞れる。書かない範囲は今までどおり全部。
+func TestScopeKinds(t *testing.T) {
+	read := func(h *harness) vocabResponse {
+		t.Helper()
+		var got vocabResponse
+		if err := json.Unmarshal(h.get(keyAppOne, "/v1/vocab").Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	h, _ := triageHarness(t)
+	got := read(h)
+	if len(got.Kinds) != 4 || got.IntakeKind != "unsorted" {
+		t.Errorf("種別が絞れていない: %+v %q", got.Kinds, got.IntakeKind)
+	}
+	body := func(kind string) string {
+		return `{"origin":"human","kind":"` + kind + `","title":"a","body":"b","reporter_ref":"u-1"}`
+	}
+	if w := h.post(keyAppOne, body("spec")); w.Code != http.StatusCreated {
+		t.Errorf("範囲の種別が受けられない: %d", w.Code)
+	}
+	wantError(t, h.post(keyAppOne, body("note")), http.StatusBadRequest, errUnknownKind)
+	if w := h.get(keyAppOne, "/v1/cases?kind=spec"); w.Code != http.StatusOK || h.ledger.lastMatch.Kind != "spec" {
+		t.Errorf("種別で絞れない: %d %+v", w.Code, h.ledger.lastMatch)
+	}
+	wantError(t, h.get(keyAppOne, "/v1/cases?kind=note"), http.StatusBadRequest, respond.InvalidRequest)
+
+	plain := newHarness(t)
+	got = read(plain)
+	if len(got.Kinds) != 4 || got.IntakeKind != "" {
+		t.Errorf("書いていない範囲の種別が変わった: %+v %q", got.Kinds, got.IntakeKind)
+	}
+	if strings.Contains(plain.get(keyAppOne, "/v1/vocab").Body.String(), "intake_kind") {
+		t.Error("書いていない範囲の応答に intake_kind が出ている")
+	}
+}
+
+// 種別と区分は operate の人だけが付け直せる。承認の決まりは、承認できるかどうかと一緒に台帳へ渡す。
+func TestPatchKindAndCategory(t *testing.T) {
+	h, _ := triageHarness(t)
+	as := func(roles, body string) int {
+		return h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, body, HeaderPerson, person, HeaderRoles, roles).Code
+	}
+	if got := as("approve,assign", `{"kind":"bug"}`); got != http.StatusForbidden {
+		t.Errorf("operate の無い人が種別を変えられる: %d", got)
+	}
+	if got := as("approve", `{"category":"stock"}`); got != http.StatusForbidden {
+		t.Errorf("operate の無い人が区分を変えられる: %d", got)
+	}
+	if got := as("operate", `{"kind":"request","category":"stock"}`); got != http.StatusOK {
+		t.Fatalf("operate の人が変えられない: %d", got)
+	}
+	ch := h.ledger.lastChanges
+	if ch.Kind == nil || *ch.Kind != "request" || ch.Category == nil || *ch.Category != "stock" {
+		t.Errorf("台帳へ渡っていない: %+v", ch)
+	}
+	r := ch.KindRules
+	if r == nil || r.MayRelease || r.Pending != "pending" || r.Free != "not_required" || !r.NeedsApproval("request") || r.NeedsApproval("bug") {
+		t.Errorf("承認の決まりが違う: %+v", r)
+	}
+	as("operate,approve", `{"kind":"bug"}`)
+	if r := h.ledger.lastChanges.KindRules; r == nil || !r.MayRelease {
+		t.Errorf("承認できる人が外せない: %+v", r)
+	}
+	for _, bad := range []string{`{"kind":"note"}`, `{"kind":"zzz"}`, `{"kind":""}`, `{"category":"zzz"}`, `{"category":""}`, `{"kind":null}`, `{"category":null}`} {
+		if got := as("operate,approve", bad); got != http.StatusBadRequest {
+			t.Errorf("%s が %d", bad, got)
+		}
+	}
+	h.ledger.err = store.ErrApproveRequired
+	wantError(t, h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"kind":"bug"}`, HeaderPerson, person, HeaderRoles, "operate"),
+		http.StatusForbidden, errRoleRequired)
+}
+
+// 種別を付けて承認待ちになったら、承認できる人へだけ知らせる。報告した人には知らせない。
+func TestKindToApprovalAsksApprovers(t *testing.T) {
+	h, n := triageHarness(t)
+	h.ledger.events = []store.AppliedEvent{
+		{ID: 7, Type: store.EventKind, From: "unsorted", To: "request"},
+		{ID: 8, Type: store.EventApproval, From: "not_required", To: "pending", Follows: true},
+	}
+	patch := func(headers ...string) {
+		t.Helper()
+		n.events = nil
+		w := h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"kind":"request"}`,
+			append([]string{HeaderPerson, person, HeaderRoles, "operate"}, headers...)...)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+		}
+	}
+	patch(HeaderApprovers, approvers)
+	if len(n.events) != 1 {
+		t.Fatalf("知らせは 1 つのはず: %+v", n.events)
+	}
+	ev := n.events[0]
+	if ev.Trigger != notify.TriggerApprovalRequest || ev.TriggerID != 8 || ev.CaseID != 41 || ev.Actor != person ||
+		strings.Join(ev.To, ",") != "u-2001,u-2002" {
+		t.Errorf("承認のお願いが違う: %+v", ev)
+	}
+	patch()
+	if len(n.events) != 0 {
+		t.Errorf("承認できる人が渡っていないのに知らせた: %+v", n.events)
+	}
+	// 承認の要らない種別へ付けたときは、だれにも知らせない。
+	h.ledger.events = []store.AppliedEvent{{ID: 9, Type: store.EventKind, From: "unsorted", To: "bug"}}
+	patch(HeaderApprovers, approvers)
+	if len(n.events) != 0 {
+		t.Errorf("種別の付け直しだけで知らせた: %+v", n.events)
+	}
+}
+
+// 種別の付け直しと状態の変更を一緒に送ったら、報告した人への知らせは状態の分だけになる。
+func TestKindWithStatusNotifiesOnlyStatus(t *testing.T) {
+	h, n := triageHarness(t)
+	h.ledger.events = []store.AppliedEvent{
+		{ID: 7, Type: store.EventKind, From: "unsorted", To: "bug"},
+		{ID: 8, Type: store.EventStatus, From: "new", To: "done"},
+	}
+	h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"kind":"bug","status":"done"}`, HeaderPerson, person, HeaderRoles, "operate")
+	if len(n.events) != 1 || n.events[0].Trigger != store.EventStatus || n.events[0].TriggerID != 8 || len(n.events[0].Changes) != 1 {
+		t.Errorf("知らせが違う: %+v", n.events)
+	}
+}
+
+// 承認の要る種別で直接入った報告も、承認できる人へ知らせる。
+func TestNewRequestAsksApprovers(t *testing.T) {
+	h, n := triageHarness(t)
+	post := func(kind string) []notify.Event {
+		n.events = nil
+		h.as(http.MethodPost, "/v1/cases", keyAppOne, `{"origin":"human","kind":"`+kind+`","title":"a","body":"b"}`,
+			HeaderPerson, person, HeaderApprovers, approvers)
+		return n.events
+	}
+	if got := post("request"); len(got) != 2 || got[0].Trigger != notify.TriggerNewCase || got[1].Trigger != notify.TriggerApprovalRequest || len(got[1].To) != 2 {
+		t.Errorf("要望の知らせが違う: %+v", got)
+	}
+	if got := post("unsorted"); len(got) != 1 {
+		t.Errorf("未分類で承認のお願いを送った: %+v", got)
+	}
+}
+
+// 承認のお願いを送り直すときは、いま承認できる人へ送る。
+func TestResendApprovalRequest(t *testing.T) {
+	h, n := triageHarness(t)
+	h.ledger.lastNotice = &store.LastNotice{Trigger: notify.TriggerApprovalRequest, TriggerID: 8}
+	resend := func(headers ...string) int {
+		n.events = nil
+		return h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"resend":true}`,
+			append([]string{HeaderPerson, person, HeaderRoles, "operate"}, headers...)...).Code
+	}
+	if got := resend(HeaderApprovers, "u-2002"); got != http.StatusOK || len(n.events) != 1 || strings.Join(n.events[0].To, ",") != "u-2002" || !n.events[0].Resend {
+		t.Errorf("送り直しが違う: %d %+v", got, n.events)
+	}
+	if got := resend(); got != http.StatusConflict || len(n.events) != 0 {
+		t.Errorf("送る相手がいないのに受けた: %d %+v", got, n.events)
+	}
+}
+
+// 承認できる人のヘッダーは、ほかの身元のヘッダーと同じ厳しさで読む。
+func TestApproversHeader(t *testing.T) {
+	h, _ := triageHarness(t)
+	get := func(headers ...string) int {
+		return h.as(http.MethodGet, "/v1/cases", keyAppOne, "", headers...).Code
+	}
+	many := make([]string, 0, maxApprovers+1)
+	for i := 0; i <= maxApprovers; i++ {
+		many = append(many, "u-"+strings.Repeat("1", i+1))
+	}
+	for name, c := range map[string]struct {
+		headers []string
+		want    int
+	}{
+		"人が無い":    {[]string{HeaderApprovers, "u-1"}, http.StatusBadRequest},
+		"2 つある":   {[]string{HeaderPerson, person, HeaderApprovers, "u-1", HeaderApprovers, "u-2"}, http.StatusBadRequest},
+		"制御文字":    {[]string{HeaderPerson, person, HeaderApprovers, "u-1\u200b"}, http.StatusBadRequest},
+		"多すぎる":    {[]string{HeaderPerson, person, HeaderApprovers, strings.Join(many, ",")}, http.StatusBadRequest},
+		"空は無いと同じ": {[]string{HeaderPerson, person, HeaderApprovers, ""}, http.StatusOK},
+		"上限まで":    {[]string{HeaderPerson, person, HeaderApprovers, strings.Join(many[:maxApprovers], ",")}, http.StatusOK},
+	} {
+		if got := get(c.headers...); got != c.want {
+			t.Errorf("%s: got %d want %d", name, got, c.want)
+		}
+	}
+}

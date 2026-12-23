@@ -434,7 +434,8 @@
 }
 
 /* 書きかけを戻したことの知らせ（窓の一番上） */
-.issuepost .issuepost-draft-note {
+.issuepost .issuepost-draft-note,
+.issuepost .issuepost-intake-note {
   margin: 0 0 12px;
 }
 
@@ -778,6 +779,27 @@
 .issuepost .issuepost-ago-old {
   color: var(--ip-danger);
   font-weight: 700;
+}
+
+/* まだ種別を付けていない案件。決まった種別の札と見分ける */
+.issuepost .issuepost-kind.issuepost-kind-open {
+  border-style: dashed;
+  color: var(--ip-muted);
+}
+
+/* 一覧で種別を付ける欄 */
+.issuepost .issuepost-kind-pick {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.issuepost .issuepost-kind-pick .issuepost-kind-select {
+  width: auto;
+  min-height: 32px;
+  padding: 2px 6px;
+  font-size: 13px;
 }
 
 /* 状態の色。名前ではなく語彙の性質（運営待ち・相手待ち・終わった）で分ける */

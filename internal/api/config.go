@@ -88,6 +88,18 @@ type Scope struct {
 	// 選べる環境は [[apps]] の envs。**既定は false**（環境の欄は出ない）。
 	ShowEnvironment bool `toml:"show_environment"`
 
+	// Kinds は、このアプリで使う種別（[kinds] values の一部）。**書かなければ全部。**
+	//
+	// 種別の一覧は全アプリで 1 セットなので、1 つのアプリのために足した種別が、
+	// ほかのアプリの窓の選択肢に出ないように、アプリごとに絞る。
+	Kinds []string `toml:"kinds"`
+
+	// IntakeKind は、部品の窓が種別と区分を聞かずに報告を受けるときの種別（例: 未分類）。
+	//
+	// 書くと、窓から種別と区分の欄が消え、報告はこの種別で入る。種別と区分は、
+	// 受け取った側（operate の役割の人）が案件を開いて付ける。**既定は聞く。**
+	IntakeKind string `toml:"intake_kind"`
+
 	// Categories は、このアプリの中での案件の区分（例: 担当する業務ごと）。
 	//
 	// 種別（kinds）は全アプリで 1 セットだが、区分はアプリごとに違うので範囲に持つ。
@@ -128,6 +140,40 @@ func (s *Scope) validateOptions(label string) error {
 		}
 	}
 	return nil
+}
+
+// validateKinds は範囲に書いた種別を、全体の種別の一覧と突き合わせる。
+func (s *Scope) validateKinds(label string, kinds Kinds) error {
+	if len(s.Kinds) > 0 {
+		if err := checkVocabulary(label+".kinds", s.Kinds); err != nil {
+			return err
+		}
+		if err := checkSubset(label+".kinds", s.Kinds, kinds.Values); err != nil {
+			return err
+		}
+	}
+	if s.IntakeKind == "" {
+		return nil
+	}
+	if !s.HasKind(kinds, s.IntakeKind) {
+		return fmt.Errorf("%s.intake_kind がこの範囲の種別に無い: %s", label, s.IntakeKind)
+	}
+	if kinds.NeedsApproval(s.IntakeKind) {
+		// まだ分けていない報告が、分ける前から承認待ちになる。
+		return fmt.Errorf("%s.intake_kind に承認の要る種別は使えない: %s", label, s.IntakeKind)
+	}
+	if _, ok := s.IntakeSource(); !ok {
+		return fmt.Errorf("%s.intake_kind は、source が 1 つの範囲にだけ書ける", label)
+	}
+	return nil
+}
+
+// HasKind は、この範囲で使える種別かを返す。範囲に書いていなければ全体の一覧で見る。
+func (s *Scope) HasKind(kinds Kinds, v string) bool {
+	if len(s.Kinds) > 0 {
+		return contains(s.Kinds, v)
+	}
+	return kinds.Has(v)
 }
 
 // HasCategory は区分が一覧にあるかを返す。
@@ -331,6 +377,9 @@ func (c *Config) indexScopes() error {
 			return err
 		}
 		if err := s.validateOptions(fmt.Sprintf("scopes[%d]", i)); err != nil {
+			return err
+		}
+		if err := s.validateKinds(fmt.Sprintf("scopes[%d]", i), c.Kinds); err != nil {
 			return err
 		}
 		if src, ok := s.IntakeSource(); ok && s.AttachmentDaysAfterClose > 0 {

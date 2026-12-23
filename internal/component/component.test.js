@@ -582,3 +582,60 @@ test('vocabChoices は欄の無い前の版の台帳でも壊れない', () => {
   assert.deepEqual(c.vocabChoices(undefined), []);
   assert.deepEqual(c.vocabChoices([null, { id: '' }, { id: 'a' }, { id: 'b', label: 'B' }]), [{ id: 'a', label: 'a' }, { id: 'b', label: 'B' }]);
 });
+
+// ---- 種別を受け取った側が付けるアプリ（語彙に intake_kind がある） ----
+
+const TRIAGE = {
+  intake_kind: 'unsorted',
+  kinds: [
+    { id: 'unsorted', label: '未分類', requires_approval: false },
+    { id: 'bug', label: '不具合', requires_approval: false },
+    { id: 'request', label: '要望', requires_approval: true },
+  ],
+};
+
+test('intakeKind は語彙の一覧にある値だけを返し、設定していないアプリでは空', () => {
+  assert.equal(c.intakeKind(TRIAGE), 'unsorted');
+  assert.equal(c.intakeKind({ kinds: TRIAGE.kinds }), '');
+  assert.equal(c.intakeKind({ kinds: TRIAGE.kinds, intake_kind: 'zzz' }), '');
+  assert.equal(c.intakeKind({ kinds: TRIAGE.kinds, intake_kind: 1 }), '');
+  assert.equal(c.intakeKind({ intake_kind: 'unsorted' }), '');
+  assert.equal(c.intakeKind(null), '');
+});
+
+test('canChangeKind は受け取った側だけ。承認の要る種別から外せるのは承認できる人だけ', () => {
+  const operate = c.roleActions(['operate']);
+  const both = c.roleActions(['operate', 'approve']);
+  assert.equal(c.canChangeKind(TRIAGE, operate, 'unsorted'), true);
+  assert.equal(c.canChangeKind(TRIAGE, operate, 'bug'), true);
+  assert.equal(c.canChangeKind(TRIAGE, operate, 'request'), false);
+  assert.equal(c.canChangeKind(TRIAGE, both, 'request'), true);
+  assert.equal(c.canChangeKind(TRIAGE, c.roleActions(['approve', 'assign']), 'unsorted'), false);
+  assert.equal(c.canChangeKind(TRIAGE, c.roleActions([]), 'unsorted'), false);
+  assert.equal(c.canChangeKind(TRIAGE, null, 'unsorted'), false);
+  // 設定していないアプリの窓は変えない
+  assert.equal(c.canChangeKind({ kinds: TRIAGE.kinds }, both, 'bug'), false);
+});
+
+test('buildPatchBody は種別と区分を写し、文字でない値は入れない', () => {
+  assert.deepEqual(c.buildPatchBody({ kind: 'bug', category: 'sales', actor_ref: 'u-1' }), { kind: 'bug', category: 'sales' });
+  assert.deepEqual(c.buildPatchBody({ kind: null, category: null }), {});
+});
+
+test('listQuery は種別でも絞れる', () => {
+  assert.deepEqual(c.listQuery({ environment: '', category: '', kind: 'unsorted' }, ''), { kind: 'unsorted' });
+  assert.deepEqual(c.listQuery({ kind: '' }, ''), {});
+});
+
+test('choicesWith は今の値が一覧に無いときだけ先頭に足す', () => {
+  const list = [{ id: 'bug', label: '不具合' }];
+  assert.deepEqual(c.choicesWith(list, 'bug'), list);
+  assert.deepEqual(c.choicesWith(list, 'note'), [{ id: 'note', label: 'note' }, { id: 'bug', label: '不具合' }]);
+  assert.deepEqual(c.choicesWith(list, null), list);
+  assert.deepEqual(c.choicesWith(undefined, 'bug'), [{ id: 'bug', label: 'bug' }]);
+});
+
+test('台帳が返す種別・役割のエラーに言葉がある', () => {
+  assert.equal(c.errorMessage({ status: 403, code: 'role_required' }, t), t.errors.role_required);
+  assert.equal(c.errorMessage({ status: 400, code: 'unknown_category' }, t), t.errors.unknown_category);
+});

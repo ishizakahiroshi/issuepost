@@ -35,10 +35,10 @@ func compose(n store.Notice, ev Event, label func(string) string, link string) m
 
 	lines := []string{"件名: " + cut(n.Title, maxTitleRunes)}
 	// どこで起きたか（通知の形: どこの・何が起きた・何をすればいい・開く先）。
-	if p := place(n); p != "" {
+	if p := place(n, label); p != "" {
 		lines = append(lines, "場所: "+p)
 	}
-	if ev.Trigger == TriggerNewCase && n.Kind != "" {
+	if (ev.Trigger == TriggerNewCase || ev.Trigger == TriggerApprovalRequest) && n.Kind != "" {
 		lines = append(lines, "種別: "+label(n.Kind))
 	}
 	for _, c := range ev.Changes {
@@ -80,11 +80,11 @@ func forRoom(n store.Notice, ev Event, label func(string) string, link string, s
 	return msg
 }
 
-// place は「環境 <名前>・画面 <ID>」。どちらも無ければ空。
-func place(n store.Notice) string {
+// place は「環境 <名前>・画面 <ID>」。どちらも無ければ空。環境は設定の言葉で出す。
+func place(n store.Notice, label func(string) string) string {
 	var parts []string
 	if n.Environment != "" {
-		parts = append(parts, "環境 "+cut(n.Environment, maxTitleRunes))
+		parts = append(parts, "環境 "+cut(label(n.Environment), maxTitleRunes))
 	}
 	if n.ScreenID != "" {
 		parts = append(parts, "画面 "+cut(n.ScreenID, maxTitleRunes))
@@ -112,6 +112,8 @@ func headline(n store.Notice, ev Event) string {
 		return "返事が届きました"
 	case TriggerNewCase:
 		return "新しい報告が届きました"
+	case TriggerApprovalRequest:
+		return "承認をお願いします"
 	default:
 		return "案件が変わりました"
 	}

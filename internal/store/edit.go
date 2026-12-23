@@ -18,6 +18,12 @@ import (
 // 日付の 2 本は「空文字で空にする」形にしてある。「触らない」と「空にする」を
 // 区別できないと、保留を解除する操作が書けない。
 type Changes struct {
+	// Kind と Category は、受け取った側が付け直す種別と区分。
+	Kind     *string
+	Category *string
+	// KindRules は、種別に連れて承認をどう動かすか。Kind を入れるときは必ず渡す。
+	KindRules *KindRules
+
 	Status        *string
 	ApprovalState *string
 	PromisedDue   *string // "" なら空にする
@@ -40,9 +46,38 @@ type Changes struct {
 	Note string
 }
 
+// KindRules は、種別を付け直したときの承認の動かし方。どの種別に承認が要るかは設定が決める。
+type KindRules struct {
+	NeedsApproval func(kind string) bool
+	Pending       string // 承認の要る種別になったときの承認（承認待ち）
+	Free          string // 承認の要らない種別になったときの承認（承認不要）
+	// MayRelease は、承認の要る種別から要らない種別へ外してよいか。
+	MayRelease bool
+}
+
+// ErrApproveRequired は、承認の要る種別から外そうとしたが、承認できる人ではない。
+//
+// 外すと承認を通さずに進められるので、種別の付け直しとしては許さない。
+var ErrApproveRequired = errors.New("store: 承認の要る種別から外すには承認の役割が要る")
+
+// approvalFor は、種別が from から to へ動いたときの承認を返す。
+func (r *KindRules) approvalFor(from, to, approval string) (string, error) {
+	was, will := r.NeedsApproval(from), r.NeedsApproval(to)
+	switch {
+	case was && !will:
+		if !r.MayRelease {
+			return "", ErrApproveRequired
+		}
+		return r.Free, nil
+	case !was && will:
+		return r.Pending, nil
+	}
+	return approval, nil
+}
+
 // Empty は変えるものが 1 つも無いかを返す。
 func (c Changes) Empty() bool {
-	return c.Status == nil && c.ApprovalState == nil && c.PromisedDue == nil && c.HoldUntil == nil &&
+	return c.Kind == nil && c.Category == nil && c.Status == nil && c.ApprovalState == nil && c.PromisedDue == nil && c.HoldUntil == nil &&
 		c.Assignee == nil && c.Reply == nil
 }
 
@@ -51,6 +86,8 @@ const (
 	EventStatus   = "status"
 	EventApproval = "approval"
 	EventAssignee = "assignee"
+	EventKind     = "kind"
+	EventCategory = "category"
 	// EventReply は case_events の行ではなく、一緒に足した返事（case_replies の行）。
 	EventReply = "reply"
 )
@@ -58,19 +95,21 @@ const (
 // AppliedEvent は、変更で残した経緯の 1 行。知らせを送るのに使う。
 type AppliedEvent struct {
 	ID   uint64
-	Type string // EventStatus / EventApproval / EventAssignee / EventReply
+	Type string // EventKind / EventCategory / EventStatus / EventApproval / EventAssignee / EventReply
 	From string // 前の値。担当がいなかったときは空
 	To   string // 後の値。担当を外したときは空
+	// Follows は、人が選んだのではなく、種別に連れて動いた承認。
+	Follows bool
 }
 
 const lockCaseSQL = `
-SELECT c.id, c.status, c.approval_state, c.assignee_ref FROM cases c WHERE c.number = ?`
+SELECT c.id, c.kind, c.category, c.status, c.approval_state, c.assignee_ref FROM cases c WHERE c.number = ?`
 
 const insertChangeEventSQL = `
 INSERT INTO case_events (case_id, event_type, from_value, to_value, note, actor_ref)
 VALUES (?,?,?,?,?,?)`
 
-// UpdateCase は状態・承認・期限 2 本を変え、変えたぶんの経緯を残す。
+// UpdateCase は種別・区分・状態・承認・期限 2 本を変え、変えたぶんの経緯を残す。
 //
 // **いまの値と同じものを送られたときは、経緯を残さない。**残すと、画面の保存ボタンを
 // 2 回押しただけで「変えた」行が増え、経緯が経緯でなくなる。
@@ -93,6 +132,8 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 
 	var (
 		id       uint64
+		kind     string
+		category string
 		status   string
 		approval string
 		assignee sql.NullString
@@ -100,7 +141,7 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 	// FOR UPDATE で行を押さえる。押さえないと、読んだ値を from_value に書いている
 	// 間に別の変更が入り、経緯が実際とつながらない鎖になる。
 	err = tx.QueryRowContext(ctx, lockCaseSQL+scope+" FOR UPDATE", args...).
-		Scan(&id, &status, &approval, &assignee)
+		Scan(&id, &kind, &category, &status, &approval, &assignee)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Case{}, nil, false, nil
@@ -115,6 +156,33 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 		statusTo = status
 	)
 
+	if ch.Kind != nil && *ch.Kind != kind {
+		if ch.KindRules == nil {
+			return Case{}, nil, false, fmt.Errorf("store: 種別に連れた承認の決まりが渡っていない")
+		}
+		next, err := ch.KindRules.approvalFor(kind, *ch.Kind, approval)
+		if err != nil {
+			return Case{}, nil, false, err
+		}
+		sets = append(sets, "kind = ?")
+		setArgs = append(setArgs, *ch.Kind)
+		events = append(events, AppliedEvent{Type: EventKind, From: kind, To: *ch.Kind})
+		// 同じ要求で承認も選んでいれば、人が選んだほうを使う。
+		if next != approval && ch.ApprovalState == nil {
+			sets = append(sets, "approval_state = ?")
+			setArgs = append(setArgs, next)
+			events = append(events, AppliedEvent{Type: EventApproval, From: approval, To: next, Follows: true})
+			// 保留の解除期限は、保留のときだけ持てる。
+			if ch.HoldUntil == nil {
+				sets = append(sets, "hold_until = NULL")
+			}
+		}
+	}
+	if ch.Category != nil && *ch.Category != category {
+		sets = append(sets, "category = ?")
+		setArgs = append(setArgs, *ch.Category)
+		events = append(events, AppliedEvent{Type: EventCategory, From: category, To: *ch.Category})
+	}
 	if ch.Status != nil && *ch.Status != status {
 		sets = append(sets, "status = ?")
 		setArgs = append(setArgs, *ch.Status)

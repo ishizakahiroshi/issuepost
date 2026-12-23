@@ -25,6 +25,7 @@
 | `X-Issuepost-Tenant` | その人の顧客の識別子（顧客で分かれていないアプリは付けない） |
 | `X-Issuepost-Read-Tenants` | 自分の顧客のほかに読んでよい顧客（カンマ区切り・任意）。一覧・詳細・添付を開く・既読・未読でだけ広がり、書くときは `X-Issuepost-Tenant` のまま。どれも合言葉の範囲の中でなければ 403 |
 | `X-Issuepost-Roles` | カンマ区切り。`approve`（承認できる）・`assign`（担当を変えられる）・`operate`（状態・返事を書け、添付を見られる。顧客は既定で自分の顧客だけ）の部分集合。無ければ空 |
+| `X-Issuepost-Approvers` | そのアプリで承認できる人の識別子（カンマ区切り・50 人まで・任意）。案件が承認待ちになったとき、この人たちへ「承認をお願いします」を送る。**役割は与えない**（宛先だけ）。付けるのは報告と書き換え（`POST /v1/cases`・`PATCH`）でよい。付けなければ送らない |
 
 4. **ブラウザから来た `X-Issuepost-*`・`Authorization`・`Cookie` は台帳へ送らない。**
    送るヘッダーは `Content-Type`・`Accept`・`If-None-Match` だけにする（並べたもの以外は送らない）
@@ -57,8 +58,9 @@
 台帳がそれらの欄を捨てて、ヘッダーの人に置き換える。**ブラウザから来た人の識別子は信じないので、
 中継の口の側で本文を直す必要は無い（直す処理を各アプリに書かせると、1 本だけ書き忘れる）。
 
-ヘッダーがあるときは、台帳が役割でも止める。状態・約束した期日・返事・関連は `operate`、
+ヘッダーがあるときは、台帳が役割でも止める。状態・約束した期日・返事・関連・種別・区分は `operate`、
 承認・保留の期限は `approve`、担当は `assign`。持っていなければ 403。
+承認の要る種別を要らない種別へ変えるのは、承認を外すことになるので `approve` も要る。
 添付は、報告した本人か `operate` を持つ人だけが足せる。本人が足せるのは 1 件につき
 `attachments.max_files` 枚までで、中身が png・jpeg・webp のものだけ（名乗った種類ではなく中身で見る）。
 添付を見られる（詳細に添付の欄が付き、実体を開ける）のも、報告した本人か `operate` を持つ人だけ。
@@ -213,6 +215,8 @@ if (!$public) {                                           // 識別子に改行�
   $reads = array_filter($user['read_tenants'] ?? [], fn($t) => is_string($t) && $t !== '' && strpbrk($t, ",\r\n") === false);
   if (count($reads) !== count($user['read_tenants'] ?? [])) fail(500, 'identity_invalid');  // カンマ・改行を含む値は送らない
   if ($reads) $headers[] = 'X-Issuepost-Read-Tenants: ' . implode(',', $reads);  // 任意
+  $approvers = array_filter($user['app_approvers'] ?? [], fn($p) => is_string($p) && $p !== '' && strpbrk($p, ",\r\n") === false);
+  if ($approvers) $headers[] = 'X-Issuepost-Approvers: ' . implode(',', $approvers);  // 任意。承認のお願いの宛先（50 人まで）
 }
 $query = $_SERVER['QUERY_STRING'] ?? '';
 $ch = curl_init(LEDGER . $rest . ($query === '' ? '' : "?$query"));

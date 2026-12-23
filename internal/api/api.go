@@ -316,6 +316,9 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 	// 検知した異常は同じ指紋なら同じ案件になるので、同じ異常が続いても知らせは 1 通で済む。
 	if !created.Existed {
 		s.dispatch(notify.Event{CaseID: created.ID, Trigger: notify.TriggerNewCase, Actor: newCase.ReporterRef})
+		if s.cfg.Kinds.NeedsApproval(newCase.Kind) {
+			s.askApproval(c, created.ID, 0, newCase.ReporterRef)
+		}
 	}
 }
 
@@ -376,7 +379,7 @@ func (s *Server) decodeCase(r *http.Request, c *caller) (store.NewCase, int, res
 	if req.Origin != originHuman && req.Origin != originDetected {
 		return store.NewCase{}, http.StatusBadRequest, respond.InvalidRequest
 	}
-	if !s.cfg.Kinds.Has(req.Kind) {
+	if !scope.HasKind(s.cfg.Kinds, req.Kind) {
 		return store.NewCase{}, http.StatusBadRequest, errUnknownKind
 	}
 

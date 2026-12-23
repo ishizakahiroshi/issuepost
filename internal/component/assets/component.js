@@ -6,9 +6,13 @@
  *   <script src="/kaizen/v1/component.js" data-issuepost-base="/kaizen" defer></script>
  *
  * 呼び方（window.Issuepost）:
- *   open({ screenId, featureIds: [{ id, label }], environment, version, url, title, body, category })
- *     報告の窓。title・body・category（区分）は初期値で、同じ画面の書きかけがあるときは書きかけを優先する
- *   openList() 一覧と詳細 / openSettings() 知らせの受け取りの設定 / mountBadge(el) 未読の数
+ *   open({ screenId, featureIds: [{ id, label }], environment, version, url, title, body, category, askKind })
+ *     報告の窓。title・body・category（区分）は初期値で、同じ画面の書きかけがあるときは書きかけを優先する。
+ *     種別を受け取った側が付けるアプリ（語彙に intake_kind がある）では、種別と区分を聞かず、
+ *     category をそのまま送る（無ければ一覧の先頭）。askKind: false は、語彙が届くまで種別の欄を出さない指定
+ *   openList() 一覧と詳細 / mountBadge(el) 未読の数
+ *   openSettings({ endpoint, note }) 知らせの受け取りの設定。endpoint: false で「自分の受け取り先」を出さず、
+ *     note で中継の説明の文を差し替える
  *
  * 部品は、アプリと同じドメインに置いた中継の口（<base>/v1/...）へだけ話す。
  * **合言葉も、人を表す欄（reporter_ref・tenant_ref・actor_ref・author_ref）も、X-Issuepost-* の見出しも、
@@ -39,6 +43,9 @@
       kindLabel: '種別',
       kindLoadFailed: '種別の一覧を読めませんでした。',
       kindMissing: '種別を選んでください。',
+      // 種別を受け取った側が付けるアプリの窓。何を書いてよい場所かと、選ばなくてよいことを先に言う
+      intakeNote: '不具合・要望・質問など、気づいたことを何でも書いてください。種類の分け方は、受け取った側で決めます。',
+      vocabLoadFailed: '台帳の設定を読めませんでした。',
       titleLabel: 'ひとことで',
       titleMissing: '「ひとことで」を書いてください。',
       bodyLabel: 'くわしく',
@@ -146,6 +153,13 @@
       approvalLabel: '承認',
       approvalNote: '理由（任意）',
       apply: '変える',
+      // 種別と区分を付ける操作（受け取った側だけ）
+      kindSelectFor: '{number} の種別',
+      kindDecide: '決める',
+      kindDecided: '{number} の種別を「{kind}」にしました。',
+      kindDecideFailed: '{number} の種別を変えられませんでした。',
+      kindLockedNote: '承認の要る種別です。種別を変えられるのは、承認できる人だけです。',
+      kindAsksApproval: 'この種別にすると承認待ちになり、承認できる人へ知らせが届きます。',
       // 状態と返事は 1 つの操作で送る（報告した人に届く知らせを 1 通にするため）
       replyLabel: '返事（任意）',
       answerSend: '送る',
@@ -221,9 +235,11 @@
         title_too_long: '「ひとことで」が長すぎます（255 文字まで）。',
         body_too_long: '文が長すぎます。',
         unknown_kind: '種別が台帳の一覧にありません。画面を開き直してください。',
+        unknown_category: '区分が台帳の一覧にありません。画面を開き直してください。',
         unknown_status: '状態が台帳の一覧にありません。画面を開き直してください。',
         unknown_approval_state: '承認の値が台帳の一覧にありません。画面を開き直してください。',
         hold_without_hold_state: '保留の期限は、承認を保留にするときだけ付けられます。',
+        role_required: 'この操作をする権限がありません。',
         nothing_to_resend: '送り直せる知らせがありません。',
         file_too_large: '画像が大きすぎます。',
         attachment_store_full: '画像の置き場がいっぱいです。',
@@ -452,7 +468,7 @@
 
   // PATCH /v1/cases/{number} で部品が変える欄。**変えた人（actor_ref）は入れない。**
   // 中継の口が付ける X-Issuepost-Person を台帳が使う（取り決め 1）。assignee_ref は変える値そのもの（担当）。
-  const PATCH_FIELDS = ['status', 'approval_state', 'note', 'assignee_ref', 'reply'];
+  const PATCH_FIELDS = ['kind', 'category', 'status', 'approval_state', 'note', 'assignee_ref', 'reply'];
 
   /** PATCH の本文。決まった欄だけを写し、人を表す欄は呼ぶ側が何を渡しても入れない。 */
   function buildPatchBody(changes) {
@@ -601,7 +617,17 @@
   }
 
   /**
-   * 一覧の問い合わせ。環境と区分は台帳に絞らせる（読み込んだ分の中だけで絞ると、
+   * 選ぶ欄に並べるもの。今の値が一覧に無い（設定から外した・前に受けた）ときは、先頭に足す。
+   * 足さないと、欄が別の値を選んだ姿になり、押しただけで値が変わってしまう。
+   */
+  function choicesWith(list, id) {
+    const out = vocabChoices(list);
+    if (typeof id !== 'string' || id === '' || out.some(function (v) { return v.id === id; })) return out;
+    return [{ id: id, label: id }].concat(out);
+  }
+
+  /**
+   * 一覧の問い合わせ。環境・区分・種別は台帳に絞らせる（読み込んだ分の中だけで絞ると、
    * まだ読んでいない案件が抜けて「無い」ように見える）。選んでいない欄は送らない。
    */
   function listQuery(filters, cursor) {
@@ -609,6 +635,7 @@
     const out = {};
     if (typeof f.environment === 'string' && f.environment !== '') out.environment = f.environment;
     if (typeof f.category === 'string' && f.category !== '') out.category = f.category;
+    if (typeof f.kind === 'string' && f.kind !== '') out.kind = f.kind;
     if (typeof cursor === 'string' && cursor !== '') out.cursor = cursor;
     return out;
   }
@@ -628,6 +655,23 @@
       if (kinds[i] && kinds[i].id === kind) return kinds[i].requires_approval === true;
     }
     return false;
+  }
+
+  /**
+   * 種別を受け取った側が付けるアプリで、報告を受けたときに入る種別（語彙の intake_kind）。
+   * 設定していないアプリでは空で、部品は今までどおり報告する人に種別を聞く。
+   */
+  function intakeKind(vocab) {
+    const id = vocab && typeof vocab.intake_kind === 'string' ? vocab.intake_kind : '';
+    return vocabChoices(vocab && vocab.kinds).some(function (v) { return v.id === id; }) ? id : '';
+  }
+
+  /**
+   * この人が、この案件の種別を付け直せるか。
+   * 承認の要る種別から外せるのは承認できる人だけ（台帳も同じ決まりで断る）。
+   */
+  function canChangeKind(vocab, can, kind) {
+    return !!can && can.answer === true && intakeKind(vocab) !== '' && (can.approval === true || !kindNeedsApproval(vocab, kind));
   }
 
   /** 状態から「誰待ち」の表示。語彙の statuses[].waiting_label、無ければ waiting を見る。 */
@@ -849,6 +893,7 @@
     apiUrl: apiUrl,
     casePath: casePath,
     vocabChoices: vocabChoices,
+    choicesWith: choicesWith,
     listQuery: listQuery,
     sameScreenQuery: sameScreenQuery,
     attachmentPath: attachmentPath,
@@ -875,6 +920,8 @@
     roleActions: roleActions,
     labelFor: labelFor,
     kindNeedsApproval: kindNeedsApproval,
+    intakeKind: intakeKind,
+    canChangeKind: canChangeKind,
     waitingLabel: waitingLabel,
     errorMessage: errorMessage,
     attachmentResultMessage: attachmentResultMessage,
@@ -1329,6 +1376,9 @@
     // 書く欄
     const kindSelect = h('select', { id: uid('kind'), class: 'issuepost-input', 'aria-required': 'true', disabled: true },
       h('option', { value: '', text: t.loading }));
+    const kindField = field(t.kindLabel, kindSelect, { required: true });
+    kindField.hidden = o.askKind === false;
+    const intakeNote = h('p', { class: 'issuepost-note issuepost-intake-note', text: t.intakeNote, hidden: o.askKind !== false });
     const titleInput = h('input', {
       id: uid('title-input'), class: 'issuepost-input', type: 'text', maxlength: String(TITLE_MAX),
       autocomplete: 'off', 'aria-required': 'true',
@@ -1369,7 +1419,8 @@
     const formMsg = messageArea();
     const form = h('div', { class: 'issuepost-form' },
       saved ? h('p', { class: 'issuepost-note issuepost-draft-note', text: t.draftRestored }) : null,
-      field(t.kindLabel, kindSelect, { required: true }),
+      intakeNote,
+      kindField,
       categoryField,
       field(t.titleLabel, titleInput, { required: true }),
       field(t.bodyLabel, bodyInput),
@@ -1644,7 +1695,13 @@
         limits = limitsFrom(vocab);
         renderLimits();
         kindSelect.textContent = '';
+        // 種別を受け取った側が付けるアプリでは、報告する人に種別も区分も聞かない。欄は隠したまま、
+        // 種別は台帳の決めた 1 つ、区分は呼ぶ側が画面から決めた値（無ければ一覧の先頭）を送る。
+        const intake = intakeKind(vocab);
+        kindField.hidden = intake !== '';
+        intakeNote.hidden = intake === '';
         vocab.kinds.forEach(function (k) {
+          if (intake && (!k || k.id !== intake)) return;
           if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
         });
         const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
@@ -1652,9 +1709,9 @@
         const categories = vocabChoices(vocab.categories);
         categorySelect.textContent = '';
         categories.forEach(function (v) { categorySelect.appendChild(h('option', { value: v.id, text: v.label })); });
-        const wantedCategory = restorableChoice(saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
+        const wantedCategory = restorableChoice(!intake && saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
         if (wantedCategory) categorySelect.value = wantedCategory;
-        categoryField.hidden = categories.length === 0;
+        categoryField.hidden = intake !== '' || categories.length === 0;
         kindSelect.disabled = false;
         sendBtn.disabled = kindSelect.options.length === 0;
         showMsg(formMsg, '');
@@ -1663,7 +1720,7 @@
         if (current !== d) return null;
         kindSelect.textContent = '';
         kindSelect.appendChild(h('option', { value: '', text: t.kindLoadFailed }));
-        showMsg(formMsg, [t.kindLoadFailed, errorMessage(err, t)], 'error');
+        showMsg(formMsg, [kindField.hidden ? t.vocabLoadFailed : t.kindLoadFailed, errorMessage(err, t)], 'error');
         formMsg.appendChild(button(t.retry, {
           small: true,
           onclick: function () {
@@ -1742,7 +1799,9 @@
     const view = {
       cases: [], cursor: '', mine: false, assignee: '', showClosed: false,
       // 台帳に絞らせる条件と、問い合わせの世代（絞りを変えたあとに届いた前の応答を捨てる）
-      filters: { environment: '', category: '' }, generation: 0,
+      filters: { environment: '', category: '', kind: '' }, generation: 0,
+      // 一覧で選んだだけで、まだ決めていない種別（番号 → 種別）。描き直しても消えないように持つ
+      picked: {},
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
@@ -1762,8 +1821,11 @@
       { key: 'environment', col: t.colEnvironment, list: function () { return vocabChoices(view.vocab && view.vocab.environments); }, value: function (c) { return c.place && c.place.environment; } },
       { key: 'category', col: t.colCategory, list: function () { return vocabChoices(view.vocab && view.vocab.categories); }, value: function (c) { return c.category; } },
     ];
-    extras.forEach(function (x) {
-      x.th = h('th', { scope: 'col', class: 'issuepost-col-' + x.key, hidden: true, text: x.col });
+    extras.forEach(function (x) { x.th = h('th', { scope: 'col', class: 'issuepost-col-' + x.key, hidden: true, text: x.col }); });
+    // 種別の絞り込みは、受け取った側が種別を付けるアプリだけ（まだ付けていないものを探すため）。列は前からある。
+    const kindFilter = { key: 'kind', col: t.colKind, list: function () { return intakeKind(view.vocab) ? vocabChoices(view.vocab.kinds) : []; } };
+    const filterBoxes = extras.concat([kindFilter]);
+    filterBoxes.forEach(function (x) {
       x.select = h('select', { id: uid(x.key + '-filter'), class: 'issuepost-input issuepost-filter-select' });
       x.box = h('label', { class: 'issuepost-filter', for: x.select.id, hidden: true }, h('span', { text: x.col + ':' }), x.select);
       x.select.addEventListener('change', function () {
@@ -1778,9 +1840,9 @@
     });
     function shownExtras() { return extras.filter(function (x) { return x.list().length > 0; }); }
     function setupExtras() {
-      extras.forEach(function (x) {
+      filterBoxes.forEach(function (x) {
         const list = x.list();
-        x.th.hidden = list.length === 0;
+        if (x.th) x.th.hidden = list.length === 0;
         x.box.hidden = list.length === 0;
         x.select.textContent = '';
         [{ id: '', label: t.filterAny }].concat(list).forEach(function (v) { x.select.appendChild(h('option', { value: v.id, text: v.label })); });
@@ -1805,7 +1867,7 @@
     const listView = h('div', { class: 'issuepost-listview' },
       h('div', { class: 'issuepost-list-filters' },
         h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
-        extras.map(function (x) { return x.box; }),
+        filterBoxes.map(function (x) { return x.box; }),
         h('label', { class: 'issuepost-filter', for: assigneeId }, h('span', { text: t.assigneeFilterLabel + ':' }), assigneeSel)),
       h('div', { class: 'issuepost-table-wrap' }, table),
       h('div', { class: 'issuepost-more' }, moreBtn),
@@ -1917,7 +1979,7 @@
       shownExtras().map(function (x) {
         return h('td', { class: 'issuepost-col-' + x.key + ' issuepost-who', text: labelFor(x.list(), x.value(c)) || t.none });
       }),
-      h('td', { class: 'issuepost-col-kind' }, h('span', { class: 'issuepost-kind', text: labelFor(vocab && vocab.kinds, c.kind) })),
+      h('td', { class: 'issuepost-col-kind' }, kindCell(c)),
       titleCell,
       h('td', { class: 'issuepost-col-reporter issuepost-who', text: personCell(c.reporter_ref, person, t.none) }),
       h('td', { class: 'issuepost-col-assignee issuepost-who', text: personCell(c.assignee_ref, person, t.assigneeNotYet) }),
@@ -1929,6 +1991,57 @@
         view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null),
       showsNotify() ? h('td', { class: 'issuepost-col-notify issuepost-who' }, notifyMark(c, false) || t.none) : null);
       return tr;
+    }
+
+    /** 種別の札。まだ付けていないものは、点線で「未定」と分かる見た目にする。 */
+    function kindBadge(c) {
+      const vocab = view.vocab;
+      const open = intakeKind(vocab) !== '' && c.kind === intakeKind(vocab);
+      return h('span', { class: 'issuepost-kind' + (open ? ' issuepost-kind-open' : ''), text: labelFor(vocab && vocab.kinds, c.kind) });
+    }
+
+    /**
+     * 一覧の種別の欄。受け取った側には、まだ付けていない行だけ選ぶ欄を出し、案件を開かずに付けられるようにする。
+     * 選んだだけでは変えない（キーボードの矢印で選ぶ途中の値を送ると、承認できる人へ間違って知らせが届く）。
+     */
+    function kindCell(c) {
+      const vocab = view.vocab;
+      const intake = intakeKind(vocab);
+      const can = roleActions(view.me && view.me.roles);
+      if (c.locked || !intake || c.kind !== intake || !canChangeKind(vocab, can, c.kind)) return kindBadge(c);
+      const kinds = vocabChoices(vocab.kinds);
+      const picked = hasOwn(view.picked, c.number) ? view.picked[c.number] : c.kind;
+      const sel = h('select', { class: 'issuepost-input issuepost-kind-select', 'aria-label': fmt(t.kindSelectFor, { number: c.number }) }, kinds.map(function (k) {
+        return h('option', { value: k.id, text: k.label, selected: k.id === picked });
+      }));
+      const decide = button(t.kindDecide, { small: true, primary: true });
+      decide.hidden = picked === c.kind;
+      sel.addEventListener('change', function () {
+        if (sel.value === c.kind) delete view.picked[c.number];
+        else view.picked[c.number] = sel.value;
+        decide.hidden = sel.value === c.kind;
+      });
+      decide.addEventListener('click', function () { guard(decideKind(c, sel.value)); });
+      // 行を押すと案件が開くので、欄の中の操作は行へ伝えない
+      return h('div', { class: 'issuepost-kind-pick', onclick: function (e) { e.stopPropagation(); } }, sel, decide);
+    }
+
+    async function decideKind(c, kind) {
+      lockControls(d, true);
+      const res = await api('PATCH', casePath(c.number), { json: buildPatchBody({ kind: kind }) });
+      lockControls(d, false);
+      if (current !== d) return;
+      if (!res.ok || !res.data || typeof res.data.number !== 'string') {
+        showMsg(listMsg, [fmt(t.kindDecideFailed, { number: c.number }), res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        return;
+      }
+      delete view.picked[c.number];
+      view.cases = view.cases.map(function (x) { return x.number === c.number ? Object.assign({}, x, res.data) : x; });
+      if (listView.hidden) return;
+      renderRows();
+      showMsg(listMsg, fmt(t.kindDecided, { number: c.number, kind: labelFor(view.vocab && view.vocab.kinds, res.data.kind) }), 'ok');
+      const row = rows.querySelector('button[data-number="' + cssEscape(c.number) + '"]');
+      if (row) row.focus();
     }
 
     /** 知らせの結果。送れなかったものだけ赤にする。一度も送っていなければ null。 */
@@ -1969,6 +2082,7 @@
 
     async function openDetail(number) {
       view.openNumber = number;
+      delete view.picked[number];
       listView.hidden = true;
       detailView.hidden = false;
       detailView.textContent = '';
@@ -2121,7 +2235,7 @@
       return detailMsgArea;
     }
 
-    /** 役割に応じた操作。operate = 状態と返事（1 つの「送る」）、approve = 承認、assign = 担当。 */
+    /** 役割に応じた操作。operate = 種別・区分、状態と返事（1 つの「送る」）、approve = 承認、assign = 担当。 */
     function actionSections(c) {
       const can = roleActions(view.me && view.me.roles);
       const vocab = view.vocab;
@@ -2138,6 +2252,36 @@
           return;
         }
         await reloadDetail(c.number, t.changed, focusKey);
+      }
+
+      // 種別と区分。受け取った側が付けるアプリだけに出す（ほかのアプリは、報告した人が選んだまま）
+      if (can.answer && intakeKind(vocab)) {
+        const kinds = choicesWith(vocab.kinds, c.kind);
+        const categories = vocabChoices(vocab.categories).length > 0 ? choicesWith(vocab.categories, c.category) : [];
+        const mayKind = canChangeKind(vocab, can, c.kind);
+        const kindSel = h('select', { id: uid('set-kind'), class: 'issuepost-input', 'data-focus-key': 'kind', disabled: !mayKind }, kinds.map(function (k) {
+          return h('option', { value: k.id, text: k.label, selected: k.id === c.kind });
+        }));
+        const catSel = categories.length > 0
+          ? h('select', { id: uid('set-category'), class: 'issuepost-input' }, categories.map(function (v) {
+            return h('option', { value: v.id, text: v.label, selected: v.id === c.category });
+          }))
+          : null;
+        const note = h('p', { class: 'issuepost-note', hidden: mayKind, text: mayKind ? t.kindAsksApproval : t.kindLockedNote });
+        const apply = button(t.apply, { small: true, primary: true, disabled: true });
+        const refresh = function () {
+          apply.disabled = kindSel.value === c.kind && (!catSel || catSel.value === c.category);
+          if (mayKind) note.hidden = kindNeedsApproval(vocab, c.kind) || !kindNeedsApproval(vocab, kindSel.value);
+        };
+        kindSel.addEventListener('change', refresh);
+        if (catSel) catSel.addEventListener('change', refresh);
+        apply.addEventListener('click', function () {
+          const changes = {};
+          if (kindSel.value !== c.kind) changes.kind = kindSel.value;
+          if (catSel && catSel.value !== c.category) changes.category = catSel.value;
+          guard(patch(changes, 'kind'));
+        });
+        out.push(h('div', { class: 'issuepost-action' }, field(t.kindLabel, kindSel), catSel ? field(t.categoryLabel, catSel) : null, note, apply));
       }
 
       if (can.answer) {
@@ -2238,7 +2382,11 @@
   // ---------------------------------------------------------------------------
   // 受け取りの設定
   // ---------------------------------------------------------------------------
-  function openSettingsDialog() {
+  function openSettingsDialog(options) {
+    const o = options && typeof options === 'object' ? options : {};
+    // 中継で全員に届くアプリは、人に URL を貼らせる欄を出さない（登録が残っている人には、外せるように出す）
+    const ownEndpoint = o.endpoint !== false;
+    const relayNote = typeof o.note === 'string' && o.note !== '' ? o.note : t.relayNote;
     const d = createDialog(t.settingsTitle, 'settings');
     if (!d) return Promise.resolve();
     const content = h('div', { class: 'issuepost-settings' });
@@ -2292,13 +2440,17 @@
       });
       add(content, [
         h('div', { class: 'issuepost-check-row' }, check, h('label', { for: checkId, text: t.notifyEnabled })),
-        h('p', { class: 'issuepost-note', text: t.relayNote }),
+        h('p', { class: 'issuepost-note issuepost-text', text: relayNote }),
       ]);
       if (s.relay && typeof s.relay === 'object' && s.relay.last_result) {
         content.appendChild(h('p', { class: 'issuepost-note', text: fmt(t.relayLast, { result: deliveryLabel(s.relay.last_result, t), at: formatDateTime(s.relay.at) || t.none }) }));
       }
 
       const ep = s.endpoint && typeof s.endpoint === 'object' ? s.endpoint : null;
+      if (!ownEndpoint && !(ep && ep.tail)) {
+        check.focus();
+        return;
+      }
       const sectionId = uid('endpoint');
       const section = h('section', { class: 'issuepost-section', 'aria-labelledby': sectionId },
         h('h3', { id: sectionId, class: 'issuepost-subtitle', text: t.endpointHeading }));
@@ -2454,7 +2606,7 @@
   window.Issuepost = Object.freeze({
     open: function (opts) { guard(openReport(opts)); },
     openList: function () { guard(openListDialog()); },
-    openSettings: function () { guard(openSettingsDialog()); },
+    openSettings: function (opts) { guard(openSettingsDialog(opts)); },
     mountBadge: mountBadge,
   });
 })();

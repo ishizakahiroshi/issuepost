@@ -43,6 +43,8 @@ type Match struct {
 	Environment string
 	// Category は 1 つの区分の案件だけにする。
 	Category string
+	// Kind は 1 つの種別の案件だけにする。
+	Kind string
 	// Statuses は状態の一覧。受け口が設定の statuses.open を渡す。
 	Statuses []string
 }
@@ -62,6 +64,10 @@ func (m Match) where() (string, []any) {
 	if m.Category != "" {
 		conds = append(conds, "c.category = ?")
 		args = append(args, m.Category)
+	}
+	if m.Kind != "" {
+		conds = append(conds, "c.kind = ?")
+		args = append(args, m.Kind)
 	}
 	if len(m.Statuses) > 0 {
 		conds = append(conds, "c.status IN ("+placeholders(len(m.Statuses))+")")

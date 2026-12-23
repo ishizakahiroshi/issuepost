@@ -117,12 +117,20 @@ tenant = ["*"]
 #   このアプリの中での案件の区分（例: categories = ["sales", "stock"]）。書くと、報告の窓に区分の欄が、
 #   一覧に区分の欄と絞り込みが出る。画面の言葉は [labels.<lang>] に書く。
 #
+# kinds（既定は [kinds].values の全部）:
+#   このアプリで使う種別（例: kinds = ["bug", "request"]）。種別を足したとき、ほかのアプリの窓へ
+#   出さないために書く。[kinds].values に無い値を書くと起動しない。
+#
+# intake_kind（既定は無し）:
+#   報告を受けたときに入る種別（例: intake_kind = "unsorted"）。書くと、部品の報告の窓は種別と区分を聞かず、
+#   受け取った側（operate）が一覧で付ける。承認の要る種別は書けない。
+#
 # attachment_days_after_close（既定は 0 = 期限で消さない）:
 #   案件が終わりの状態になってから、添付の実体を消すまでの日数。まだ終わっていない案件の添付は消えない。
 #   消すのは `issuepost cleanup`（1 日 1 回などの定期実行に登録する。登録しなければ何も消えない）。
 #   `issuepost cleanup -dry-run` で、消える件数と大きさを先に見られる。
 #
-# categories と attachment_days_after_close は、source が 1 つの範囲にだけ書ける。
+# categories・intake_kind・attachment_days_after_close は、source が 1 つの範囲にだけ書ける。
 
 
 # --- 言葉の定義 ---------------------------------------------------------------

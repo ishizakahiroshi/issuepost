@@ -48,13 +48,15 @@ type vocabResponse struct {
 	Statuses       []vocabStatus    `json:"statuses"`
 	ApprovalStates []vocabItem      `json:"approval_states"`
 	Attachments    vocabAttachments `json:"attachments"`
+	// IntakeKind は、窓が種別と区分を聞かずに受けるときの種別。聞くアプリでは空。
+	IntakeKind string `json:"intake_kind,omitempty"`
 	// Environments は一覧で見分ける環境。設定の show_environment が無ければ空（部品は欄を出さない）。
 	Environments []vocabItem `json:"environments"`
 	// Categories はこのアプリの区分。設定に無ければ空（部品は欄を出さない）。
 	Categories []vocabItem `json:"categories"`
 }
 
-// handleVocab は GET /v1/vocab。合言葉は要る。環境と区分は、その合言葉のアプリのもの。
+// handleVocab は GET /v1/vocab。合言葉は要る。種別・環境・区分は、その合言葉のアプリのもの。
 func (s *Server) handleVocab(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respond.Error(w, http.StatusMethodNotAllowed, respond.InvalidRequest)
@@ -77,6 +79,14 @@ func (s *Server) handleVocab(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := s.vocab(lang)
+	kinds := make([]vocabKind, 0, len(out.Kinds))
+	for _, k := range out.Kinds {
+		if c.scope.HasKind(s.cfg.Kinds, k.ID) {
+			kinds = append(kinds, k)
+		}
+	}
+	out.Kinds = kinds
+	out.IntakeKind = c.scope.IntakeKind
 	if c.scope.ShowEnvironment {
 		for _, v := range c.app.Envs {
 			out.Environments = append(out.Environments, vocabItem{ID: v, Label: s.cfg.Label(lang, v)})

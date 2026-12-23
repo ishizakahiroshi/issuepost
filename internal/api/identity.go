@@ -32,10 +32,16 @@ const (
 	// HeaderReadTenants は、その人が読んでよい顧客（自分の顧客のほか）。カンマ区切り。
 	// 読むとき（一覧・詳細・添付・既読・未読）だけ広げ、書くときは自分の顧客のまま。
 	HeaderReadTenants = "X-Issuepost-Read-Tenants"
+	// HeaderApprovers は、案件が承認待ちになったときに知らせる人。カンマ区切り。
+	// 承認できる人の名簿はアプリが持つ（設計文書 §5「承認」）ので、台帳は覚えず、書くたびに受け取る。
+	HeaderApprovers = "X-Issuepost-Approvers"
 )
 
 // maxReadTenants は、読んでよい顧客として受け付ける数の上限。
 const maxReadTenants = 100
+
+// maxApprovers は、承認待ちを知らせる人として受け付ける数の上限。
+const maxApprovers = 50
 
 // 役割。設計が決めた値で、組織ごとに変わらない。誰がどの役割を持つかの名簿は
 // アプリ側に残す（設計文書 §5「承認」）。台帳はヘッダーで受け取るだけ。
@@ -61,6 +67,8 @@ type identity struct {
 	roles   map[string]bool
 	// readTenants は、自分の顧客のほかに読んでよい顧客（範囲の中だけ・重なりなし）。
 	readTenants []string
+	// approvers は、承認待ちになったときに知らせる人（重なりなし）。付いていなければ知らせない。
+	approvers []string
 }
 
 func (id identity) has(role string) bool { return id.roles[role] }
@@ -174,15 +182,16 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 	tenants := r.Header.Values(HeaderTenant)
 	roles := r.Header.Values(HeaderRoles)
 	reads := r.Header.Values(HeaderReadTenants)
+	approvers := r.Header.Values(HeaderApprovers)
 
 	if len(persons) == 0 {
-		if len(tenants) > 0 || len(roles) > 0 || len(reads) > 0 {
+		if len(tenants) > 0 || len(roles) > 0 || len(reads) > 0 || len(approvers) > 0 {
 			return identity{}, http.StatusBadRequest, errPersonRequired
 		}
 		return identity{}, 0, ""
 	}
 	// 同じヘッダーが 2 つあると、どちらが正か決まらない。
-	if len(persons) > 1 || len(tenants) > 1 || len(roles) > 1 || len(reads) > 1 {
+	if len(persons) > 1 || len(tenants) > 1 || len(roles) > 1 || len(reads) > 1 || len(approvers) > 1 {
 		return identity{}, http.StatusBadRequest, respond.InvalidRequest
 	}
 
@@ -248,6 +257,21 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 			if len(id.readTenants) > maxReadTenants {
 				return identity{}, http.StatusBadRequest, respond.InvalidRequest
 			}
+		}
+	}
+
+	if len(approvers) == 1 {
+		seen := map[string]bool{}
+		for _, part := range strings.Split(approvers[0], ",") {
+			p := strings.TrimSpace(part)
+			if p == "" || seen[p] {
+				continue
+			}
+			if !isRef(p) || len(id.approvers) >= maxApprovers {
+				return identity{}, http.StatusBadRequest, respond.InvalidRequest
+			}
+			seen[p] = true
+			id.approvers = append(id.approvers, p)
 		}
 	}
 	return id, 0, ""

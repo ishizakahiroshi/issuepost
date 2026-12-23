@@ -416,7 +416,7 @@ const (
 	openAll  = "0"
 )
 
-// decodeListQuery は ?limit= ?cursor= ?screen_id= ?environment= ?category= ?open= を読む。
+// decodeListQuery は ?limit= ?cursor= ?screen_id= ?environment= ?category= ?kind= ?open= を読む。
 //
 // 知らない問い合わせ文字列は無視せず弾く。書いても効かないより、そこで気づけるほうがよい
 // （本文の知らないフィールドを拒否しているのと同じ考え方）。
@@ -428,7 +428,7 @@ func (s *Server) decodeListQuery(r *http.Request, c *caller) (store.Page, store.
 	q := r.URL.Query()
 	for key := range q {
 		switch key {
-		case "limit", "cursor", "screen_id", "environment", "category", "open":
+		case "limit", "cursor", "screen_id", "environment", "category", "kind", "open":
 		default:
 			return p, m, false
 		}
@@ -471,6 +471,13 @@ func (s *Server) decodeListQuery(r *http.Request, c *caller) (store.Page, store.
 			return p, m, false
 		}
 		m.Category = v
+	}
+	if q.Has("kind") {
+		v := q.Get("kind")
+		if !c.scope.HasKind(s.cfg.Kinds, v) {
+			return p, m, false
+		}
+		m.Kind = v
 	}
 	switch q.Get("open") {
 	case "", openAll:

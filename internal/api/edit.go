@@ -79,8 +79,11 @@ func (n nullable) text() *string {
 // patchRequest は PATCH /v1/cases/{number} の本文。
 //
 // 番号・出どころ・題名・本文は変えられない。**台帳は受け取ったものを書き換えない**
-// （原則 4）。変えられるのは、受け取ったあとに動くものだけ。
+// （原則 4）。変えられるのは、受け取ったあとに動くものだけ。種別と区分は、受け取った側が
+// 付け直せる（報告した人は、どれに当たるかを知らないことが多い）。前の値は経緯に残る。
 type patchRequest struct {
+	Kind          nullable `json:"kind"`
+	Category      nullable `json:"category"`
 	Status        nullable `json:"status"`
 	ApprovalState nullable `json:"approval_state"`
 	PromisedDue   nullable `json:"promised_due"`
@@ -119,9 +122,9 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		return
 	}
 	// 身元があるときの書き換えは役割で止める（取り決め 1）。
-	// 状態と約束した期日は operate、承認と保留の期限は approve、担当は assign。
+	// 状態・約束した期日・種別・区分は operate、承認と保留の期限は approve、担当は assign。
 	var roles []string
-	if ch.Status != nil || ch.PromisedDue != nil || ch.Reply != nil {
+	if ch.Status != nil || ch.PromisedDue != nil || ch.Reply != nil || ch.Kind != nil || ch.Category != nil {
 		roles = append(roles, RoleOperate)
 	}
 	if ch.ApprovalState != nil || ch.HoldUntil != nil {
@@ -132,6 +135,24 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	}
 	if !s.require(w, c, roles...) {
 		return
+	}
+	// 種別と区分は、その範囲にあるものだけ（報告を受けるときと同じ）。
+	if ch.Kind != nil && !c.scope.HasKind(s.cfg.Kinds, *ch.Kind) {
+		respond.Error(w, http.StatusBadRequest, errUnknownKind)
+		return
+	}
+	if ch.Category != nil && !c.scope.HasCategory(*ch.Category) {
+		respond.Error(w, http.StatusBadRequest, errUnknownCategory)
+		return
+	}
+	if ch.Kind != nil {
+		ch.KindRules = &store.KindRules{
+			NeedsApproval: s.cfg.Kinds.NeedsApproval,
+			Pending:       s.cfg.Approvals.Initial,
+			Free:          s.cfg.Approvals.InitialFree,
+			// 承認の要る種別から外すと承認が要らなくなるので、承認できる人にだけ許す。
+			MayRelease: !c.id.present || c.id.has(RoleApprove),
+		}
 	}
 	if c.id.present {
 		ch.ActorRef = c.id.person
@@ -160,6 +181,11 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	}
 
 	got, events, found, err := s.ledger.UpdateCase(r.Context(), c.filter(), number, ch)
+	if errors.Is(err, store.ErrApproveRequired) {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errRoleRequired), oplog.Str("role", RoleApprove))
+		respond.Error(w, http.StatusForbidden, errRoleRequired)
+		return
+	}
 	if err != nil {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
 		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
@@ -183,8 +209,17 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	}
 	respond.JSON(w, http.StatusOK, item)
 
+	// 承認待ちになったら、承認できる人へ知らせる。種別を付けたときも、承認待ちへ戻したときも。
+	for _, e := range events {
+		if e.Type == store.EventApproval && e.To == s.cfg.Approvals.Initial {
+			s.askApproval(c, got.ID, e.ID, ch.ActorRef)
+		}
+	}
+
 	// 状態・承認・担当が実際に変わったときと、返事を足したときだけ知らせる。期日だけの変更と、
-	// いまと同じ値を送られたとき（経緯が残らない）は知らせない。
+	// いまと同じ値を送られたとき（経緯が残らない）は知らせない。**種別・区分の付け直しと、
+	// それに連れて動いた承認も、報告した人には知らせない**（受け取った側の整理で、対応は進んでいない）。
+	events = noticeable(events)
 	if len(events) > 0 {
 		ev := notify.Event{
 			CaseID:    got.ID,
@@ -203,6 +238,31 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 		}
 		s.dispatch(ev)
 	}
+}
+
+// noticeable は、報告した人へ知らせる経緯だけを残す。
+func noticeable(events []store.AppliedEvent) []store.AppliedEvent {
+	out := make([]store.AppliedEvent, 0, len(events))
+	for _, e := range events {
+		if e.Type == store.EventKind || e.Type == store.EventCategory || e.Follows {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// askApproval は、承認できる人へ「承認をお願いします」を送る。
+//
+// 誰が承認できるかは、アプリが要求ごとに渡す（[HeaderApprovers]）。渡さないアプリでは送らない。
+func (s *Server) askApproval(c *caller, caseID, eventID uint64, actor string) {
+	if len(c.id.approvers) == 0 {
+		return
+	}
+	s.dispatch(notify.Event{
+		CaseID: caseID, Trigger: notify.TriggerApprovalRequest, TriggerID: eventID,
+		Actor: actor, To: c.id.approvers,
+	})
 }
 
 // handleResend は、最後の知らせを送り直す。operate の役割が要る。
@@ -230,9 +290,14 @@ func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller,
 	case !found:
 		respond.Error(w, http.StatusNotFound, errNotFound)
 		return
-	case !notified:
+	case !notified, last.Trigger == notify.TriggerApprovalRequest && len(c.id.approvers) == 0:
+		// 最後の知らせが承認のお願いで、いま承認できる人が渡っていなければ、送る相手がいない。
 		respond.Error(w, http.StatusConflict, errNothingToResend)
 		return
+	}
+	var to []string
+	if last.Trigger == notify.TriggerApprovalRequest {
+		to = c.id.approvers
 	}
 
 	s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("op", "resend"), oplog.Str("number", kase.Number))
@@ -243,6 +308,7 @@ func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller,
 		TriggerID: last.TriggerID,
 		Actor:     actor,
 		Text:      last.Text,
+		To:        to,
 		Resend:    true,
 	})
 }
@@ -264,8 +330,8 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, bool, int, respo
 		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
 	}
 
-	// 状態と承認は空にできない（列が NOT NULL）。null を受けたらそこで弾く。
-	if req.Status.null || req.ApprovalState.null || req.Reply.null {
+	// 状態・承認・種別・区分は空にできない（列が NOT NULL）。null を受けたらそこで弾く。
+	if req.Status.null || req.ApprovalState.null || req.Reply.null || req.Kind.null || req.Category.null {
 		return store.Changes{}, false, http.StatusBadRequest, respond.InvalidRequest
 	}
 	if req.Status.set && !s.cfg.Statuses.Has(req.Status.value) {
@@ -307,6 +373,8 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, bool, int, respo
 	}
 
 	ch := store.Changes{
+		Kind:          req.Kind.text(),
+		Category:      req.Category.text(),
 		Status:        req.Status.text(),
 		ApprovalState: req.ApprovalState.text(),
 		PromisedDue:   req.PromisedDue.text(),

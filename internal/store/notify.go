@@ -72,7 +72,7 @@ func (s *Store) CaseForNotice(ctx context.Context, caseID uint64) (Notice, bool,
 // Delivery は知らせを送った結果 1 行。宛先 1 人につき 1 行。
 type Delivery struct {
 	CaseID    uint64
-	Trigger   string // status / approval / assignee / reply / new_case
+	Trigger   string // status / approval / assignee / reply / new_case / approval_request
 	TriggerID uint64 // case_events か case_replies の行。new_case は 0（NULL で入る）
 	PersonRef string // 運営側の部屋あては空（NULL で入る）
 	Route     string // relay / endpoint / operator_room

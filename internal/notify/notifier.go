@@ -50,6 +50,8 @@ const (
 	TriggerAssignee = store.EventAssignee
 	TriggerReply    = "reply"
 	TriggerNewCase  = "new_case"
+	// TriggerApprovalRequest は、承認待ちになった案件を、承認できる人へ知らせるもの。
+	TriggerApprovalRequest = "approval_request"
 )
 
 // 中継の応答の status の語（中継の形・取り決め 3）。
@@ -101,6 +103,9 @@ type Event struct {
 	Changes []Change
 	// Text は返事の本文か、変更の理由。どちらも長ければ切って載せる。
 	Text string
+	// To は知らせる相手。**空なら、報告した人と「同じです」を押した人。**
+	// 承認のお願いのように、案件に関わっていない人へ知らせるときだけ入れる。
+	To []string
 	// Resend は人が押した送り直し。変わった中身の代わりに、いまの状態を載せる。
 	Resend bool
 }
@@ -278,6 +283,9 @@ func (n *Notifier) deliver(ev Event) {
 	}
 
 	rcpts := Recipients(notice.ReporterRef, notice.People, ev.Actor)
+	if ev.Trigger == TriggerApprovalRequest {
+		rcpts = Recipients("", ev.To, ev.Actor)
+	}
 	if len(rcpts) == 0 {
 		return
 	}
