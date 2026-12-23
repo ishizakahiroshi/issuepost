@@ -631,11 +631,22 @@ test('choicesWith は今の値が一覧に無いときだけ先頭に足す', ()
   const list = [{ id: 'bug', label: '不具合' }];
   assert.deepEqual(c.choicesWith(list, 'bug'), list);
   assert.deepEqual(c.choicesWith(list, 'note'), [{ id: 'note', label: 'note' }, { id: 'bug', label: '不具合' }]);
-  assert.deepEqual(c.choicesWith(list, null), list);
+  assert.deepEqual(c.choicesWith(list, 'note', 'メモ')[0], { id: 'note', label: 'メモ' });
+  // 値の無い案件（区分を足す前に入ったもの）は、空のまま選んだ姿にする
+  assert.deepEqual(c.choicesWith(list, '', '—'), [{ id: '', label: '—' }, { id: 'bug', label: '不具合' }]);
   assert.deepEqual(c.choicesWith(undefined, 'bug'), [{ id: 'bug', label: 'bug' }]);
 });
 
 test('台帳が返す種別・役割のエラーに言葉がある', () => {
   assert.equal(c.errorMessage({ status: 403, code: 'role_required' }, t), t.errors.role_required);
   assert.equal(c.errorMessage({ status: 400, code: 'unknown_category' }, t), t.errors.unknown_category);
+});
+
+test('このアプリで選べない種別も、言葉で見せて承認の要否を引ける', () => {
+  const vocab = { kinds: [{ id: 'bug', label: '不具合' }], other_kinds: [{ id: 'request', label: '要望', requires_approval: true }] };
+  assert.equal(c.labelFor(c.knownKinds(vocab), 'request'), '要望');
+  assert.equal(c.kindNeedsApproval(vocab, 'request'), true);
+  assert.equal(c.kindNeedsApproval(vocab, 'bug'), false);
+  assert.deepEqual(c.knownKinds({ kinds: vocab.kinds }), vocab.kinds);
+  assert.deepEqual(c.knownKinds(null), []);
 });

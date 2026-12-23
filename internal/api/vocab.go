@@ -43,8 +43,12 @@ type vocabAttachments struct {
 }
 
 type vocabResponse struct {
-	Lang           string           `json:"lang"`
-	Kinds          []vocabKind      `json:"kinds"`
+	Lang string `json:"lang"`
+	// Kinds は、このアプリで選べる種別。
+	Kinds []vocabKind `json:"kinds"`
+	// OtherKinds は、このアプリでは選べないが台帳にある種別。設定から外す前に入った案件を、
+	// 言葉で見せて承認もできるように返す。無ければ出さない。
+	OtherKinds     []vocabKind      `json:"other_kinds,omitempty"`
 	Statuses       []vocabStatus    `json:"statuses"`
 	ApprovalStates []vocabItem      `json:"approval_states"`
 	Attachments    vocabAttachments `json:"attachments"`
@@ -83,6 +87,8 @@ func (s *Server) handleVocab(w http.ResponseWriter, r *http.Request) {
 	for _, k := range out.Kinds {
 		if c.scope.HasKind(s.cfg.Kinds, k.ID) {
 			kinds = append(kinds, k)
+		} else {
+			out.OtherKinds = append(out.OtherKinds, k)
 		}
 	}
 	out.Kinds = kinds

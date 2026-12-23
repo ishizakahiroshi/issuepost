@@ -45,6 +45,7 @@
       kindMissing: '種別を選んでください。',
       // 種別を受け取った側が付けるアプリの窓。何を書いてよい場所かと、選ばなくてよいことを先に言う
       intakeNote: '不具合・要望・質問など、気づいたことを何でも書いてください。種類の分け方は、受け取った側で決めます。',
+      intakeBodyHint: '起きたこと・してほしいこと・聞きたいことなど',
       vocabLoadFailed: '台帳の設定を読めませんでした。',
       titleLabel: 'ひとことで',
       titleMissing: '「ひとことで」を書いてください。',
@@ -616,14 +617,21 @@
       .map(function (v) { return { id: v.id, label: labelFor([v], v.id) }; });
   }
 
+  /** 言葉と承認の要否を引くための、台帳にある種別の全部。このアプリで選べないもの（other_kinds）も入れる。 */
+  function knownKinds(vocab) {
+    const a = vocab && Array.isArray(vocab.kinds) ? vocab.kinds : [];
+    return vocab && Array.isArray(vocab.other_kinds) ? a.concat(vocab.other_kinds) : a;
+  }
+
   /**
    * 選ぶ欄に並べるもの。今の値が一覧に無い（設定から外した・前に受けた）ときは、先頭に足す。
-   * 足さないと、欄が別の値を選んだ姿になり、押しただけで値が変わってしまう。
+   * 足さないと、欄が別の値を選んだ姿になり、押しただけで値が変わってしまう。値の無い案件も同じ。
    */
-  function choicesWith(list, id) {
+  function choicesWith(list, id, label) {
     const out = vocabChoices(list);
-    if (typeof id !== 'string' || id === '' || out.some(function (v) { return v.id === id; })) return out;
-    return [{ id: id, label: id }].concat(out);
+    const v = typeof id === 'string' ? id : '';
+    if (out.some(function (x) { return x.id === v; })) return out;
+    return [{ id: v, label: typeof label === 'string' && label !== '' ? label : v }].concat(out);
   }
 
   /**
@@ -650,7 +658,7 @@
 
   /** 承認が要る種別か（語彙の kinds[].requires_approval）。 */
   function kindNeedsApproval(vocab, kind) {
-    const kinds = vocab && Array.isArray(vocab.kinds) ? vocab.kinds : [];
+    const kinds = knownKinds(vocab);
     for (let i = 0; i < kinds.length; i++) {
       if (kinds[i] && kinds[i].id === kind) return kinds[i].requires_approval === true;
     }
@@ -894,6 +902,7 @@
     casePath: casePath,
     vocabChoices: vocabChoices,
     choicesWith: choicesWith,
+    knownKinds: knownKinds,
     listQuery: listQuery,
     sameScreenQuery: sameScreenQuery,
     attachmentPath: attachmentPath,
@@ -1383,7 +1392,7 @@
       id: uid('title-input'), class: 'issuepost-input', type: 'text', maxlength: String(TITLE_MAX),
       autocomplete: 'off', 'aria-required': 'true',
     });
-    const bodyInput = h('textarea', { id: uid('body'), class: 'issuepost-input issuepost-textarea', rows: '6', placeholder: t.bodyHint });
+    const bodyInput = h('textarea', { id: uid('body'), class: 'issuepost-input issuepost-textarea', rows: '6', placeholder: o.askKind === false ? t.intakeBodyHint : t.bodyHint });
     // 区分。語彙に無ければ欄ごと出さない
     const categorySelect = h('select', { id: uid('category'), class: 'issuepost-input', 'aria-required': 'true' });
     const categoryField = field(t.categoryLabel, categorySelect, { required: true });
@@ -1700,6 +1709,7 @@
         const intake = intakeKind(vocab);
         kindField.hidden = intake !== '';
         intakeNote.hidden = intake === '';
+        bodyInput.placeholder = intake ? t.intakeBodyHint : t.bodyHint;
         vocab.kinds.forEach(function (k) {
           if (intake && (!k || k.id !== intake)) return;
           if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
@@ -1802,6 +1812,8 @@
       filters: { environment: '', category: '', kind: '' }, generation: 0,
       // 一覧で選んだだけで、まだ決めていない種別（番号 → 種別）。描き直しても消えないように持つ
       picked: {},
+      // 詳細の、まだ送っていない返事。種別や担当を変えると詳細を描き直すので、書きかけを消さないように持つ
+      reply: '',
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
@@ -1997,7 +2009,7 @@
     function kindBadge(c) {
       const vocab = view.vocab;
       const open = intakeKind(vocab) !== '' && c.kind === intakeKind(vocab);
-      return h('span', { class: 'issuepost-kind' + (open ? ' issuepost-kind-open' : ''), text: labelFor(vocab && vocab.kinds, c.kind) });
+      return h('span', { class: 'issuepost-kind' + (open ? ' issuepost-kind-open' : ''), text: labelFor(knownKinds(vocab), c.kind) });
     }
 
     /**
@@ -2037,9 +2049,13 @@
       }
       delete view.picked[c.number];
       view.cases = view.cases.map(function (x) { return x.number === c.number ? Object.assign({}, x, res.data) : x; });
-      if (listView.hidden) return;
+      if (listView.hidden) {
+        // 応答を待つあいだに詳細が開かれていたら、そこに出ている種別も新しくする
+        if (view.openNumber === c.number) await reloadDetail(c.number, '');
+        return;
+      }
       renderRows();
-      showMsg(listMsg, fmt(t.kindDecided, { number: c.number, kind: labelFor(view.vocab && view.vocab.kinds, res.data.kind) }), 'ok');
+      showMsg(listMsg, fmt(t.kindDecided, { number: c.number, kind: labelFor(knownKinds(view.vocab), res.data.kind) }), 'ok');
       const row = rows.querySelector('button[data-number="' + cssEscape(c.number) + '"]');
       if (row) row.focus();
     }
@@ -2083,6 +2099,7 @@
     async function openDetail(number) {
       view.openNumber = number;
       delete view.picked[number];
+      view.reply = '';
       listView.hidden = true;
       detailView.hidden = false;
       detailView.textContent = '';
@@ -2144,7 +2161,7 @@
       ];
       const rowsDl = [
         [t.colNumber, c.number],
-        [t.colKind, labelFor(vocab && vocab.kinds, c.kind)],
+        [t.colKind, labelFor(knownKinds(vocab), c.kind)],
         [t.colStatus, statusCell],
         [t.colApproval, labelFor(vocab && vocab.approval_states, c.approval_state)],
         [t.colWaiting, waitingLabel(vocab, c.status, t)],
@@ -2256,21 +2273,22 @@
 
       // 種別と区分。受け取った側が付けるアプリだけに出す（ほかのアプリは、報告した人が選んだまま）
       if (can.answer && intakeKind(vocab)) {
-        const kinds = choicesWith(vocab.kinds, c.kind);
-        const categories = vocabChoices(vocab.categories).length > 0 ? choicesWith(vocab.categories, c.category) : [];
+        const kinds = choicesWith(vocab.kinds, c.kind, labelFor(knownKinds(vocab), c.kind));
+        const category = typeof c.category === 'string' ? c.category : '';
+        const categories = vocabChoices(vocab.categories).length > 0 ? choicesWith(vocab.categories, category, category || t.none) : [];
         const mayKind = canChangeKind(vocab, can, c.kind);
         const kindSel = h('select', { id: uid('set-kind'), class: 'issuepost-input', 'data-focus-key': 'kind', disabled: !mayKind }, kinds.map(function (k) {
           return h('option', { value: k.id, text: k.label, selected: k.id === c.kind });
         }));
         const catSel = categories.length > 0
           ? h('select', { id: uid('set-category'), class: 'issuepost-input' }, categories.map(function (v) {
-            return h('option', { value: v.id, text: v.label, selected: v.id === c.category });
+            return h('option', { value: v.id, text: v.label, selected: v.id === category });
           }))
           : null;
         const note = h('p', { class: 'issuepost-note', hidden: mayKind, text: mayKind ? t.kindAsksApproval : t.kindLockedNote });
         const apply = button(t.apply, { small: true, primary: true, disabled: true });
         const refresh = function () {
-          apply.disabled = kindSel.value === c.kind && (!catSel || catSel.value === c.category);
+          apply.disabled = kindSel.value === c.kind && (!catSel || catSel.value === category);
           if (mayKind) note.hidden = kindNeedsApproval(vocab, c.kind) || !kindNeedsApproval(vocab, kindSel.value);
         };
         kindSel.addEventListener('change', refresh);
@@ -2278,7 +2296,7 @@
         apply.addEventListener('click', function () {
           const changes = {};
           if (kindSel.value !== c.kind) changes.kind = kindSel.value;
-          if (catSel && catSel.value !== c.category) changes.category = catSel.value;
+          if (catSel && catSel.value !== category) changes.category = catSel.value;
           guard(patch(changes, 'kind'));
         });
         out.push(h('div', { class: 'issuepost-action' }, field(t.kindLabel, kindSel), catSel ? field(t.categoryLabel, catSel) : null, note, apply));
@@ -2289,7 +2307,8 @@
         const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, statuses.map(function (s) {
           return h('option', { value: s.id, text: labelFor(statuses, s.id), selected: s.id === c.status });
         }));
-        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4' });
+        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', value: view.reply });
+        text.addEventListener('input', function () { view.reply = text.value; });
         const send = button(t.answerSend, { small: true, primary: true });
         send.addEventListener('click', function () {
           guard((async function () {
@@ -2310,6 +2329,7 @@
               showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
               return;
             }
+            view.reply = '';
             await reloadDetail(c.number, t.replied, 'status');
           })());
         });

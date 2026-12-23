@@ -42,12 +42,15 @@ SELECT id, ref, filename, mime, size_bytes, sha256, deleted_at, deleted_reason
 //   - 同じ出来事で、ほかの人に届いたかどうかは関係しない（宛先ごとに見る）
 //   - 後から送り直して届けば、その出来事のその宛先は数えなくなる
 //
+// 承認できる人へのお願い（approval_request）は数えない。報告した人の画面にも出る数なので。
+//
 // 「後」は行の id で比べる。attempted_at は秒までなので、同じ回に入れた行の前後が付かない。
 // trigger_id と person_ref は NULL があるので、<=>（NULL どうしも等しい）で比べる。
 const notifyFailedSQL = `
 SELECT COUNT(*) FROM notify_deliveries d
  WHERE d.case_id = ?
    AND d.result NOT IN ('ok', 'skipped_disabled')
+   AND d.trigger_type <> 'approval_request'
    AND NOT EXISTS (
      SELECT 1 FROM notify_deliveries o
       WHERE o.case_id = d.case_id

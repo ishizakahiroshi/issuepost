@@ -143,20 +143,24 @@ type NotifyState struct {
 // notifyStatesSQL は、人ごとの最新の 1 行と、後の送信で上書きされていない未試行行を引く。
 //
 // 同じ人に後の知らせが届いていれば、前の失敗は数えない（知らせには案件を開く先が載るので、
-// 1 通届けばいまの状態まで読める）。運営側の部屋あて（new_case）は含めない。
+// 1 通届けばいまの状態まで読める）。運営側の部屋あて（new_case）と、承認できる人への
+// お願い（approval_request）は含めない。ここで見せるのは、報告した側に届いたかどうかなので、
+// 混ぜると、報告した人へ一度も知らせていない案件が「送信済み」に見える。
 const notifyStatesSQL = `
 SELECT d.case_id, d.result, d.attempted_at FROM notify_deliveries d
- WHERE d.case_id IN (%s)
+ WHERE d.case_id IN (%s) AND d.trigger_type <> 'approval_request'
    AND (
      (d.person_ref IS NOT NULL
       AND NOT EXISTS (
         SELECT 1 FROM notify_deliveries o
-         WHERE o.case_id = d.case_id AND o.person_ref = d.person_ref AND o.id > d.id))
+         WHERE o.case_id = d.case_id AND o.person_ref = d.person_ref AND o.id > d.id
+           AND o.trigger_type <> 'approval_request'))
      OR
      (d.person_ref IS NULL AND d.result = 'not_attempted' AND d.trigger_type <> 'new_case'
       AND NOT EXISTS (
         SELECT 1 FROM notify_deliveries o
-         WHERE o.case_id = d.case_id AND o.person_ref IS NOT NULL AND o.id > d.id))
+         WHERE o.case_id = d.case_id AND o.person_ref IS NOT NULL AND o.id > d.id
+           AND o.trigger_type <> 'approval_request'))
    )`
 
 // NotifyStates は案件ごとの知らせの結果を返す。一度も知らせていない案件は入らない。
@@ -212,7 +216,8 @@ func (n NotifyState) with(result string, at time.Time) NotifyState {
 	return n
 }
 
-// LastNotice は、その案件で最後に人へ知らせた出来事。送り直すのに使う。
+// LastNotice は、その案件で最後に、報告した側の人へ知らせた出来事。送り直すのに使う。
+// 承認のお願いは数えない（挟まると、届かなかった返事を送り直せなくなる）。
 type LastNotice struct {
 	Trigger   string
 	TriggerID uint64
@@ -228,7 +233,7 @@ SELECT d.trigger_type, COALESCE(d.trigger_id, 0),
               ELSE (SELECT e.note FROM case_events e WHERE e.id = d.trigger_id AND e.case_id = d.case_id)
          END, '')
   FROM notify_deliveries d
- WHERE d.case_id = ? AND d.person_ref IS NOT NULL
+ WHERE d.case_id = ? AND d.person_ref IS NOT NULL AND d.trigger_type <> 'approval_request'
  ORDER BY d.id DESC LIMIT 1`
 
 // LastNotice は最後に人へ知らせた出来事を引く。無ければ found=false。

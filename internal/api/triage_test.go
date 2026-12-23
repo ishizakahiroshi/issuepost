@@ -63,6 +63,9 @@ func TestScopeKinds(t *testing.T) {
 	}
 	h, _ := triageHarness(t)
 	got := read(h)
+	if len(got.OtherKinds) != 2 || got.OtherKinds[0].ID != "question" || got.OtherKinds[1].ID != "note" {
+		t.Errorf("選べない種別の言葉が渡らない: %+v", got.OtherKinds)
+	}
 	if len(got.Kinds) != 4 || got.IntakeKind != "unsorted" {
 		t.Errorf("種別が絞れていない: %+v %q", got.Kinds, got.IntakeKind)
 	}
@@ -83,8 +86,8 @@ func TestScopeKinds(t *testing.T) {
 	if len(got.Kinds) != 4 || got.IntakeKind != "" {
 		t.Errorf("書いていない範囲の種別が変わった: %+v %q", got.Kinds, got.IntakeKind)
 	}
-	if strings.Contains(plain.get(keyAppOne, "/v1/vocab").Body.String(), "intake_kind") {
-		t.Error("書いていない範囲の応答に intake_kind が出ている")
+	if b := plain.get(keyAppOne, "/v1/vocab").Body.String(); strings.Contains(b, "intake_kind") || strings.Contains(b, "other_kinds") {
+		t.Error("書いていない範囲の応答に新しい欄が出ている")
 	}
 }
 
@@ -192,24 +195,26 @@ func TestNewRequestAsksApprovers(t *testing.T) {
 	}
 }
 
-// 承認のお願いを送り直すときは、いま承認できる人へ送る。
-func TestResendApprovalRequest(t *testing.T) {
+// 終わった案件の種別を後から要望にしても、承認のお願いは送らない。
+func TestClosedCaseDoesNotAsk(t *testing.T) {
 	h, n := triageHarness(t)
-	h.ledger.lastNotice = &store.LastNotice{Trigger: notify.TriggerApprovalRequest, TriggerID: 8}
-	resend := func(headers ...string) int {
+	h.ledger.events = []store.AppliedEvent{
+		{ID: 7, Type: store.EventKind, From: "unsorted", To: "request"},
+		{ID: 8, Type: store.EventApproval, From: "not_required", To: "pending", Follows: true},
+	}
+	for status, want := range map[string]int{"new": 1, "done": 0} {
 		n.events = nil
-		return h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"resend":true}`,
-			append([]string{HeaderPerson, person, HeaderRoles, "operate"}, headers...)...).Code
-	}
-	if got := resend(HeaderApprovers, "u-2002"); got != http.StatusOK || len(n.events) != 1 || strings.Join(n.events[0].To, ",") != "u-2002" || !n.events[0].Resend {
-		t.Errorf("送り直しが違う: %d %+v", got, n.events)
-	}
-	if got := resend(); got != http.StatusConflict || len(n.events) != 0 {
-		t.Errorf("送る相手がいないのに受けた: %d %+v", got, n.events)
+		h.ledger.item.Status = status
+		h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"kind":"request"}`,
+			HeaderPerson, person, HeaderRoles, "operate", HeaderApprovers, approvers)
+		if len(n.events) != want {
+			t.Errorf("%s: 知らせが %d（%d のはず）", status, len(n.events), want)
+		}
 	}
 }
 
-// 承認できる人のヘッダーは、ほかの身元のヘッダーと同じ厳しさで読む。
+// 承認できる人のヘッダーはただの宛先なので、形が違う値や多すぎる値で要求を断らない。
+// 人の付いていない要求と、同じヘッダーが 2 つある要求は、ほかの身元のヘッダーと同じに断る。
 func TestApproversHeader(t *testing.T) {
 	h, _ := triageHarness(t)
 	get := func(headers ...string) int {
@@ -225,13 +230,30 @@ func TestApproversHeader(t *testing.T) {
 	}{
 		"人が無い":    {[]string{HeaderApprovers, "u-1"}, http.StatusBadRequest},
 		"2 つある":   {[]string{HeaderPerson, person, HeaderApprovers, "u-1", HeaderApprovers, "u-2"}, http.StatusBadRequest},
-		"制御文字":    {[]string{HeaderPerson, person, HeaderApprovers, "u-1\u200b"}, http.StatusBadRequest},
-		"多すぎる":    {[]string{HeaderPerson, person, HeaderApprovers, strings.Join(many, ",")}, http.StatusBadRequest},
+		"制御文字":    {[]string{HeaderPerson, person, HeaderApprovers, "u-1\u200b"}, http.StatusOK},
+		"多すぎる":    {[]string{HeaderPerson, person, HeaderApprovers, strings.Join(many, ",")}, http.StatusOK},
 		"空は無いと同じ": {[]string{HeaderPerson, person, HeaderApprovers, ""}, http.StatusOK},
 		"上限まで":    {[]string{HeaderPerson, person, HeaderApprovers, strings.Join(many[:maxApprovers], ",")}, http.StatusOK},
 	} {
 		if got := get(c.headers...); got != c.want {
 			t.Errorf("%s: got %d want %d", name, got, c.want)
 		}
+	}
+}
+
+// 宛先にするのは、形の正しい人を上限まで。落とした数は運用ログに残す（識別子は書かない）。
+func TestApproversAreTrimmed(t *testing.T) {
+	h, n := triageHarness(t)
+	ids := []string{"u-bad\u200b"}
+	for i := 0; i <= maxApprovers; i++ {
+		ids = append(ids, "u-"+strings.Repeat("1", i+1))
+	}
+	w := h.as(http.MethodPost, "/v1/cases", keyAppOne, `{"origin":"human","kind":"request","title":"a","body":"b"}`,
+		HeaderPerson, person, HeaderApprovers, strings.Join(ids, ","))
+	if w.Code != http.StatusCreated || len(n.events) != 2 || len(n.events[1].To) != maxApprovers || n.events[1].ToTenant != "tenant_a" {
+		t.Errorf("宛先が違う: %d %+v", w.Code, n.events)
+	}
+	if log := h.logs.String(); !strings.Contains(log, "approvers_dropped") || !strings.Contains(log, "count=2") || strings.Contains(log, "u-bad") {
+		t.Errorf("落とした数が残っていない: %s", log)
 	}
 }

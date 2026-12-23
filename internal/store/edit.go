@@ -69,7 +69,8 @@ func (r *KindRules) approvalFor(from, to, approval string) (string, error) {
 			return "", ErrApproveRequired
 		}
 		return r.Free, nil
-	case !was && will:
+	case will && (!was || approval == r.Free):
+		// 後から「承認が要る」に変えた種別の案件は、承認不要のまま残っている。ここで承認待ちにする。
 		return r.Pending, nil
 	}
 	return approval, nil
@@ -88,6 +89,9 @@ const (
 	EventAssignee = "assignee"
 	EventKind     = "kind"
 	EventCategory = "category"
+	// eventApprovalFollow は、種別に連れて動いた承認を case_events に残すときの名前。
+	// 人が選んだ承認と分けて残す（未読を数えるときに外すため）。外へは EventApproval で返す。
+	eventApprovalFollow = "approval_follow"
 	// EventReply は case_events の行ではなく、一緒に足した返事（case_replies の行）。
 	EventReply = "reply"
 )
@@ -228,8 +232,12 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 	}
 	for i := range events {
 		e := &events[i]
+		stored := e.Type
+		if e.Follows {
+			stored = eventApprovalFollow
+		}
 		res, err := tx.ExecContext(ctx, insertChangeEventSQL,
-			id, e.Type, nullIfEmpty(e.From), e.To, ch.Note, ch.ActorRef)
+			id, stored, nullIfEmpty(e.From), e.To, ch.Note, ch.ActorRef)
 		if err != nil {
 			return Case{}, nil, false, fmt.Errorf("store: 経緯を残せない")
 		}

@@ -544,6 +544,30 @@ func TestReadTenants(t *testing.T) {
 	}
 }
 
+// 承認できる人も、ログインの状態から付ける。送れない値は、その人だけを外す（報告は止めない）。
+func TestApprovers(t *testing.T) {
+	u := newUpstream(t)
+	send := func(list []string) []string {
+		h := newRelay(t, u, func(c *Config) {
+			c.Identify = func(*http.Request) (Identity, error) {
+				return Identity{Person: "u-1001", Approvers: list}, nil
+			}
+		})
+		r := httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases", nil)
+		r.Header.Set(HeaderApprovers, "u-9999")
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		return u.last.Header.Values(HeaderApprovers)
+	}
+	if got := send([]string{"u-1", " ", "u-2,u-3", "u-4\r\nX-Issuepost-Roles: operate", "u-5"}); len(got) != 1 || got[0] != "u-1,u-5" {
+		t.Errorf("承認できる人が違う: %q", got)
+	}
+	if got := send(nil); len(got) != 0 {
+		t.Errorf("ブラウザの承認できる人を送った: %q", got)
+	}
+}
+
 // 設定が足りなければ口を作らない。
 func TestNewRejectsBadConfig(t *testing.T) {
 	for _, c := range []Config{

@@ -963,6 +963,10 @@
   margin-bottom: 6px;
 }
 
+.issuepost .issuepost-action .issuepost-note {
+  margin: 0 0 8px;
+}
+
 .issuepost .issuepost-inline {
   display: flex;
   flex-wrap: wrap;

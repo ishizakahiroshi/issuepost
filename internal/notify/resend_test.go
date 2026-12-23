@@ -64,4 +64,12 @@ func TestApprovalRequestGoesToApprovers(t *testing.T) {
 	if len(st.rows) != 1 || st.rows[0].PersonRef != "u-2001" || st.rows[0].Trigger != TriggerApprovalRequest {
 		t.Errorf("宛先が違う: %+v", st.rows)
 	}
+
+	// 受け取らない設定の人には送らない。
+	st.rows, st.disabled = nil, map[string]bool{"u-2001": true}
+	nt.Dispatch(Event{CaseID: 12, Trigger: TriggerApprovalRequest, TriggerID: 8, Actor: operator, To: []string{"u-2001"}, ToTenant: "tenant_a"})
+	nt.Wait()
+	if len(st.rows) != 1 || st.rows[0].Result != ResultSkippedDisabled {
+		t.Errorf("受け取らない設定が効いていない: %+v", st.rows)
+	}
 }

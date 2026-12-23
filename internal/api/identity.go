@@ -69,6 +69,8 @@ type identity struct {
 	readTenants []string
 	// approvers は、承認待ちになったときに知らせる人（重なりなし）。付いていなければ知らせない。
 	approvers []string
+	// approversDropped は、形が違うか上限を超えたので宛先に入れなかった数。
+	approversDropped int
 }
 
 func (id identity) has(role string) bool { return id.roles[role] }
@@ -169,6 +171,9 @@ func (s *Server) authorizeCaller(w http.ResponseWriter, r *http.Request) *caller
 		respond.Error(w, status, code)
 		return nil
 	}
+	if id.approversDropped > 0 {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", "approvers_dropped"), oplog.Int("count", id.approversDropped))
+	}
 	return &caller{app: app, scope: scope, id: id}
 }
 
@@ -260,6 +265,8 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 		}
 	}
 
+	// 承認待ちを知らせる人。**権限を与えない、ただの宛先**なので、1 人の形が違うときや人数が
+	// 上限を超えたときに要求ごと断らない（断ると、宛先のせいで報告そのものが受け付けられなくなる）。
 	if len(approvers) == 1 {
 		seen := map[string]bool{}
 		for _, part := range strings.Split(approvers[0], ",") {
@@ -267,10 +274,11 @@ func readIdentity(r *http.Request, scope *Scope) (identity, int, respond.Code) {
 			if p == "" || seen[p] {
 				continue
 			}
-			if !isRef(p) || len(id.approvers) >= maxApprovers {
-				return identity{}, http.StatusBadRequest, respond.InvalidRequest
-			}
 			seen[p] = true
+			if !isRef(p) || len(id.approvers) >= maxApprovers {
+				id.approversDropped++
+				continue
+			}
 			id.approvers = append(id.approvers, p)
 		}
 	}

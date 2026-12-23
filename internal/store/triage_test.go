@@ -2,13 +2,14 @@ package store
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
 // 種別に連れて動く承認。外せるのは承認できる人だけで、外したら承認は最初からになる。
 func TestKindRulesApproval(t *testing.T) {
 	rules := func(may bool) *KindRules {
-		return &KindRules{NeedsApproval: func(k string) bool { return k == "request" }, Pending: "pending", Free: "not_required", MayRelease: may}
+		return &KindRules{NeedsApproval: func(k string) bool { return k == "request" || k == "budget" }, Pending: "pending", Free: "not_required", MayRelease: may}
 	}
 	for _, c := range []struct {
 		from, to, approval string
@@ -24,6 +25,9 @@ func TestKindRulesApproval(t *testing.T) {
 		{"request", "bug", "pending", false, "", ErrApproveRequired},
 		{"request", "bug", "rejected", false, "", ErrApproveRequired},
 		{"request", "request", "approved", false, "approved", nil},
+		// 後から「承認が要る」に変えた種別どうし。承認不要のまま残っていれば、ここで承認待ちにする
+		{"request", "budget", "not_required", false, "pending", nil},
+		{"request", "budget", "approved", false, "approved", nil},
 	} {
 		got, err := rules(c.may).approvalFor(c.from, c.to, c.approval)
 		if got != c.want || !errors.Is(err, c.err) {
@@ -32,5 +36,23 @@ func TestKindRulesApproval(t *testing.T) {
 	}
 	if (Changes{Kind: new(string)}).Empty() || (Changes{Category: new(string)}).Empty() {
 		t.Error("種別か区分だけの変更が「変更なし」になる")
+	}
+}
+
+// 受け取った側の整理（種別・区分・連れて動いた承認）では、報告した人に未読を付けない。
+// 承認のお願いは、報告した側への知らせの結果・送り直し・送れなかった数に混ぜない。
+func TestTriageStaysOutOfReporterViews(t *testing.T) {
+	if !strings.Contains(unreadSQL, "e.event_type NOT IN ('kind','category','"+eventApprovalFollow+"')") {
+		t.Error("種別の付け直しで未読が付く")
+	}
+	for name, c := range map[string]struct {
+		sql  string
+		want int
+	}{
+		"結果": {notifyStatesSQL, 3}, "送れなかった数": {notifyFailedSQL, 1}, "最後の知らせ": {lastNoticeSQL, 1},
+	} {
+		if got := strings.Count(c.sql, "trigger_type <> 'approval_request'"); got != c.want {
+			t.Errorf("%s: 承認のお願いを外す条件が %d か所（%d のはず）", name, got, c.want)
+		}
 	}
 }

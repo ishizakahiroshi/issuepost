@@ -106,6 +106,9 @@ type Event struct {
 	// To は知らせる相手。**空なら、報告した人と「同じです」を押した人。**
 	// 承認のお願いのように、案件に関わっていない人へ知らせるときだけ入れる。
 	To []string
+	// ToTenant は To の人たちの顧客。受け取らない設定と受け取り先は、この顧客で引く
+	// （承認する人が、案件の顧客とは別の顧客にいるアプリがある）。
+	ToTenant string
 	// Resend は人が押した送り直し。変わった中身の代わりに、いまの状態を載せる。
 	Resend bool
 }
@@ -282,20 +285,20 @@ func (n *Notifier) deliver(ev Event) {
 		return
 	}
 
-	rcpts := Recipients(notice.ReporterRef, notice.People, ev.Actor)
+	rcpts, tenant := Recipients(notice.ReporterRef, notice.People, ev.Actor), notice.TenantRef
 	if ev.Trigger == TriggerApprovalRequest {
-		rcpts = Recipients("", ev.To, ev.Actor)
+		rcpts, tenant = Recipients("", ev.To, ev.Actor), ev.ToTenant
 	}
 	if len(rcpts) == 0 {
 		return
 	}
-	disabled, err := n.st.DisabledAmong(ctx, notice.TenantRef, rcpts)
+	disabled, err := n.st.DisabledAmong(ctx, tenant, rcpts)
 	if err != nil {
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "prefs_unreadable"))
 		return
 	}
 
-	relay := n.cfg.RelayFor(notice.TenantRef)
+	relay := n.cfg.RelayFor(tenant)
 	skipRoute := RouteEndpoint
 	if relay != nil {
 		skipRoute = RouteRelay
@@ -338,7 +341,7 @@ func (n *Notifier) deliver(ev Event) {
 	}
 
 	if len(fallback) > 0 {
-		eps, err := n.st.EndpointsFor(ctx, notice.TenantRef, fallback)
+		eps, err := n.st.EndpointsFor(ctx, tenant, fallback)
 		if err != nil {
 			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "endpoints_unreadable"))
 			eps = nil
@@ -353,7 +356,7 @@ func (n *Notifier) deliver(ev Event) {
 				}
 				continue
 			}
-			r := n.sendToEndpoint(ctx, notice.TenantRef, p, ep, msg)
+			r := n.sendToEndpoint(ctx, tenant, p, ep, msg)
 			rows = append(rows, row(p, RouteEndpoint, r))
 			final[p] = r
 		}

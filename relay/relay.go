@@ -53,6 +53,8 @@ const (
 	HeaderRoles  = "X-Issuepost-Roles"
 	// HeaderReadTenants は、その人が自分の顧客のほかに読んでよい顧客（カンマ区切り）。
 	HeaderReadTenants = "X-Issuepost-Read-Tenants"
+	// HeaderApprovers は、案件が承認待ちになったときに台帳が知らせる人（カンマ区切り）。
+	HeaderApprovers = "X-Issuepost-Approvers"
 )
 
 // 役割。誰がどれを持つかはアプリが決める（名簿は台帳へ写さない）。
@@ -81,6 +83,10 @@ type Identity struct {
 	// 台帳は、一覧・詳細・添付を開く・既読・未読でだけ広げ、書くときは Tenant のまま。
 	// どれも台帳の合言葉の範囲の中でなければ、台帳が 403 を返す。
 	ReadTenants []string
+	// Approvers は、このアプリで承認できる人の識別子。案件が承認待ちになったとき、台帳が
+	// 「承認をお願いします」を送る。**役割は与えない**（宛先だけ）。空なら送らない。50 人まで。
+	// 使うのは報告と案件の変更だけなので、ほかの要求では引かなくてよい。
+	Approvers []string
 }
 
 // Config は中継の口の設定。
@@ -354,6 +360,16 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(reads) > 0 {
 			out.Header.Set(HeaderReadTenants, strings.Join(reads, ","))
+		}
+		// 承認できる人はただの宛先なので、送れない値が混じっていても要求は止めず、その人だけを外す。
+		var approvers []string
+		for _, p := range id.Approvers {
+			if p = strings.TrimSpace(p); p != "" && headerSafe(p) && !strings.Contains(p, ",") {
+				approvers = append(approvers, p)
+			}
+		}
+		if len(approvers) > 0 {
+			out.Header.Set(HeaderApprovers, strings.Join(approvers, ","))
 		}
 	}
 

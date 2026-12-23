@@ -72,6 +72,9 @@ func (s *Store) InvolvedCases(ctx context.Context, person string, ids []uint64) 
 // case_events と case_replies のうち**自分以外が起こした最新の行**の日時（設計文書 §1）。
 // 読んだ記録が無ければ、自分以外の行が 1 つでもあれば未読。
 //
+// **種別・区分の付け直しと、それに連れて動いた承認は数えない。**受け取った側の整理で、
+// 対応は進んでいない。数えると、種別を付けただけで報告した人の全員に未読が付く。
+//
 // GREATEST は引数に NULL があると NULL を返すので、両方を COALESCE で埋めてから比べる。
 const unreadSQL = `
 SELECT x.number FROM (
@@ -83,7 +86,8 @@ SELECT x.number FROM (
 LEFT JOIN case_reads r ON r.case_id = x.id AND r.viewer_ref = ?
 WHERE GREATEST(
     COALESCE((SELECT MAX(e.occurred_at) FROM case_events e
-               WHERE e.case_id = x.id AND e.actor_ref <> ?), '1000-01-01 00:00:00'),
+               WHERE e.case_id = x.id AND e.actor_ref <> ?
+                 AND e.event_type NOT IN ('kind','category','approval_follow')), '1000-01-01 00:00:00'),
     COALESCE((SELECT MAX(y.replied_at) FROM case_replies y
                WHERE y.case_id = x.id AND y.author_ref <> ?), '1000-01-01 00:00:00')
   ) > COALESCE(r.seen_at, '1000-01-01 00:00:00')

@@ -210,8 +210,9 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	respond.JSON(w, http.StatusOK, item)
 
 	// 承認待ちになったら、承認できる人へ知らせる。種別を付けたときも、承認待ちへ戻したときも。
+	// 終わった案件の種別を後から整えたときは、もう決めることが無いので知らせない。
 	for _, e := range events {
-		if e.Type == store.EventApproval && e.To == s.cfg.Approvals.Initial {
+		if e.Type == store.EventApproval && e.To == s.cfg.Approvals.Initial && !s.cfg.Statuses.IsTerminal(got.Status) {
 			s.askApproval(c, got.ID, e.ID, ch.ActorRef)
 		}
 	}
@@ -261,14 +262,14 @@ func (s *Server) askApproval(c *caller, caseID, eventID uint64, actor string) {
 	}
 	s.dispatch(notify.Event{
 		CaseID: caseID, Trigger: notify.TriggerApprovalRequest, TriggerID: eventID,
-		Actor: actor, To: c.id.approvers,
+		Actor: actor, To: c.id.approvers, ToTenant: c.id.tenant,
 	})
 }
 
 // handleResend は、最後の知らせを送り直す。operate の役割が要る。
 //
-// 送るのは最後に知らせた出来事で、結果も同じ出来事の行として残る
-// （届けば、前の「送れなかった」は数えなくなる）。
+// 送るのは、報告した側へ最後に知らせた出来事で、結果も同じ出来事の行として残る
+// （届けば、前の「送れなかった」は数えなくなる）。承認のお願いは送り直さない。
 func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller, number, actor string) {
 	if !s.require(w, c, RoleOperate) {
 		return
@@ -290,14 +291,9 @@ func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller,
 	case !found:
 		respond.Error(w, http.StatusNotFound, errNotFound)
 		return
-	case !notified, last.Trigger == notify.TriggerApprovalRequest && len(c.id.approvers) == 0:
-		// 最後の知らせが承認のお願いで、いま承認できる人が渡っていなければ、送る相手がいない。
+	case !notified:
 		respond.Error(w, http.StatusConflict, errNothingToResend)
 		return
-	}
-	var to []string
-	if last.Trigger == notify.TriggerApprovalRequest {
-		to = c.id.approvers
 	}
 
 	s.logger.Print(oplog.Str("app", c.app.Name), oplog.Str("op", "resend"), oplog.Str("number", kase.Number))
@@ -308,7 +304,6 @@ func (s *Server) handleResend(w http.ResponseWriter, r *http.Request, c *caller,
 		TriggerID: last.TriggerID,
 		Actor:     actor,
 		Text:      last.Text,
-		To:        to,
 		Resend:    true,
 	})
 }
