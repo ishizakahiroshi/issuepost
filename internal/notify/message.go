@@ -3,6 +3,7 @@ package notify
 import (
 	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/ishizakahiroshi/issuepost/internal/store"
@@ -33,7 +34,7 @@ func compose(n store.Notice, ev Event, label func(string) string, link string) m
 		subject += "（再送）"
 	}
 
-	lines := []string{"件名: " + cut(n.Title, maxTitleRunes)}
+	lines := []string{"件名: " + cut(oneLine(n.Title), maxTitleRunes)}
 	// どこで起きたか（通知の形: どこの・何が起きた・何をすればいい・開く先）。
 	if p := place(n, label); p != "" {
 		lines = append(lines, "場所: "+p)
@@ -117,6 +118,20 @@ func headline(n store.Notice, ev Event) string {
 	default:
 		return "案件が変わりました"
 	}
+}
+
+// oneLine は、改行と目に見えない文字を空白に置き換えて 1 行にする。
+//
+// 題名は利用者が書いた文で、改行を含められる。そのまま載せると、本物の「開く:」の上に、
+// 偽の「開く:」の行を差し込める。保存してある題名は変えない。
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		// U+200D は絵文字をつなぐ文字。行も並びも変えないので残す。
+		if unicode.IsGraphic(r) || r == '\u200d' {
+			return r
+		}
+		return ' '
+	}, s)
 }
 
 // cut は n 文字を超えたぶんを切り、切ったことが分かる印を付ける。
