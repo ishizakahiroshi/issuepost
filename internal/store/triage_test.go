@@ -68,3 +68,17 @@ func TestLastNoticeCountsDropped(t *testing.T) {
 		t.Errorf("捨てた知らせを数えていない:\n%s", lastNoticeSQL)
 	}
 }
+
+// 送れなかった数は、報告した側への知らせと、運営の部屋への知らせを分けて数える。
+// 捨てた分は、同じ出来事を後で誰かへ送っていれば数えない（結果はその人の行が持つ）。
+func TestNotifyFailedSplitsRoom(t *testing.T) {
+	for _, want := range []string{
+		"COUNT(CASE WHEN d.trigger_type <> 'new_case' THEN 1 END)",
+		"COUNT(CASE WHEN d.trigger_type = 'new_case' THEN 1 END)",
+		"(d.person_ref IS NULL AND d.result = 'not_attempted' AND o.person_ref IS NOT NULL)",
+	} {
+		if !strings.Contains(notifyFailedSQL, want) {
+			t.Errorf("%q が無い:\n%s", want, notifyFailedSQL)
+		}
+	}
+}

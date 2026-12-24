@@ -247,6 +247,10 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 	}
 	d := toDetail(c, extras)
 	d.Notify = notified[c.ID]
+	if caller.seesNotify() {
+		// 運営側の部屋へ送れなかったことは、運営側にだけ見せる。
+		d.NotifyFailed += extras.RoomFailed
+	}
 	// 承認待ちのあいだだけ、承認できる人へのお願いが届いたかを運営側に見せる（終わった案件では見せない）。
 	if caller.seesNotify() && c.ApprovalState == s.cfg.Approvals.Initial && !s.cfg.Statuses.IsTerminal(c.Status) {
 		st, err := s.ledger.ApprovalNotifyState(r.Context(), c.ID)
@@ -370,7 +374,7 @@ type caseDetail struct {
 	// 見てよい人に添付が無ければ [] を返す（「添付はありません」と出せるように）。
 	Attachments *[]attachmentView `json:"attachments,omitempty"`
 	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
-	// 数え方は store の notifyFailedSQL のとおり。
+	// 数え方は store の notifyFailedSQL のとおり。運営側には、部屋へ送れなかった数も足す。
 	NotifyFailed int `json:"notify_failed"`
 	// ApprovalNotify は、承認できる人へのお願いの結果。承認待ちのあいだ、運営側にだけ付ける。
 	// 一度もお願いしていなければ付けない。

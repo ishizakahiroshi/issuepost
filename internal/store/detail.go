@@ -24,6 +24,8 @@ type Extras struct {
 	Attachments []Attachment
 	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
 	NotifyFailed int
+	// RoomFailed は、運営側の部屋への知らせ（new_case）を送れなかった数。**運営側にだけ見せる。**
+	RoomFailed int
 }
 
 const caseRepliesSQL = `
@@ -41,24 +43,29 @@ SELECT id, ref, filename, mime, size_bytes, sha256, deleted_at, deleted_reason
 //   - 中継で no_route になり、本人の登録へ回って ok で届いた人は数えない（後に ok がある）
 //   - 同じ出来事で、ほかの人に届いたかどうかは関係しない（宛先ごとに見る）
 //   - 後から送り直して届けば、その出来事のその宛先は数えなくなる
+//   - 送る前に捨てた行（宛先の無い not_attempted）は、同じ出来事を後で誰かへ送っていれば数えない。
+//     届いたかどうかは、その人の行が持つ
 //
-// 承認できる人へのお願い（approval_request）は数えない。報告した人の画面にも出る数なので。
+// 1 つ目が報告した側への知らせ、2 つ目が運営側の部屋への知らせ（new_case）。部屋の失敗は報告した人に
+// 関係が無いので、混ぜない。承認できる人へのお願い（approval_request）は、どちらにも数えない。
 //
 // 「後」は行の id で比べる。attempted_at は秒までなので、同じ回に入れた行の前後が付かない。
 // trigger_id と person_ref は NULL があるので、<=>（NULL どうしも等しい）で比べる。
 const notifyFailedSQL = `
-SELECT COUNT(*) FROM notify_deliveries d
+SELECT COUNT(CASE WHEN d.trigger_type <> 'new_case' THEN 1 END),
+       COUNT(CASE WHEN d.trigger_type = 'new_case' THEN 1 END)
+  FROM notify_deliveries d
  WHERE d.case_id = ?
    AND d.result NOT IN ('ok', 'skipped_disabled')
    AND d.trigger_type <> 'approval_request'
    AND NOT EXISTS (
      SELECT 1 FROM notify_deliveries o
       WHERE o.case_id = d.case_id
-        AND o.result = 'ok'
         AND o.trigger_type = d.trigger_type
         AND o.trigger_id <=> d.trigger_id
-        AND o.person_ref <=> d.person_ref
-        AND o.id > d.id)`
+        AND o.id > d.id
+        AND ((o.result = 'ok' AND o.person_ref <=> d.person_ref)
+          OR (d.person_ref IS NULL AND d.result = 'not_attempted' AND o.person_ref IS NOT NULL)))`
 
 // CaseExtras は 1 件の詳細に付けるものを引く。caseID は範囲を確かめて引いた案件のもの。
 func (s *Store) CaseExtras(ctx context.Context, caseID uint64) (Extras, error) {
@@ -107,7 +114,7 @@ func (s *Store) CaseExtras(ctx context.Context, caseID uint64) (Extras, error) {
 		return Extras{}, fmt.Errorf("store: 添付を読み切れない")
 	}
 
-	if err := s.db.QueryRowContext(ctx, notifyFailedSQL, caseID).Scan(&out.NotifyFailed); err != nil {
+	if err := s.db.QueryRowContext(ctx, notifyFailedSQL, caseID).Scan(&out.NotifyFailed, &out.RoomFailed); err != nil {
 		return Extras{}, fmt.Errorf("store: 知らせの結果を数えられない")
 	}
 	return out, nil

@@ -153,3 +153,28 @@ func TestResend(t *testing.T) {
 		})
 	}
 }
+
+// 運営の部屋への知らせの失敗は、運営側の数にだけ入る。報告した人には関係が無く、直す手立ても無い。
+func TestRoomFailureOnlyForOperators(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		headers []string
+		want    float64
+	}{
+		{"身元の無い呼び出し", nil, 3},
+		{"operate の人", []string{HeaderPerson, "u-9001", HeaderRoles, "operate"}, 3},
+		{"報告した人", []string{HeaderPerson, person}, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.ledger.item = store.Case{ID: 41, Number: "app_one-41", TenantRef: "tenant_a", ReporterRef: person}
+			h.ledger.itemFound = true
+			h.ledger.extras = store.Extras{NotifyFailed: 2, RoomFailed: 1}
+			var got map[string]any
+			w := h.as(http.MethodGet, "/v1/cases/app_one-41", keyAppOne, "", c.headers...)
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got["notify_failed"] != c.want {
+				t.Errorf("送れなかった数が違う: %v（%v のはず）", got["notify_failed"], c.want)
+			}
+		})
+	}
+}
