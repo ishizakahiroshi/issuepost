@@ -128,6 +128,7 @@
       filterAny: 'すべて',
       colStatus: '状態',
       colApproval: '承認',
+      colApprovalReason: '承認の理由',
       colWaiting: '誰待ち',
       colAssignee: '担当',
       colScreen: '画面',
@@ -161,7 +162,7 @@
       resendFailed: 'もう一度送れませんでした。',
       statusLabel: '状態',
       approvalLabel: '承認',
-      approvalNote: '理由（任意）',
+      approvalNote: '理由（任意・報告した人にも見えます）',
       apply: '変える',
       // 種別と区分を付ける操作（受け取った側だけ）
       kindSelectFor: '{number} の種別',
@@ -555,6 +556,12 @@
     const state = hasOwn(t.askStates, n.state) ? t.askStates[n.state] : n.state;
     const at = formatDateTime(n.at);
     return at ? fmt(t.notifyAt, { state: state, at: at }) : state;
+  }
+
+  /** 詳細に出す承認の理由。台帳が、見せてよい人にだけ返す欄。無ければ空で、行を出さない。 */
+  function approvalReasonText(c) {
+    const v = c ? c.approval_reason : undefined;
+    return typeof v === 'string' ? v.trim() : '';
   }
 
   /** 詳細に出す「知らせを送れなかった」の 1 行。notify_failed が 1 以上のときだけ。 */
@@ -963,6 +970,7 @@
     notifyStateText: notifyStateText,
     notifyFailedText: notifyFailedText,
     askStateText: askStateText,
+    approvalReasonText: approvalReasonText,
     outcomeUnknown: outcomeUnknown,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
@@ -2213,11 +2221,12 @@
         labelFor(vocab && vocab.statuses, c.status),
         notifyFailed ? h('span', { class: 'issuepost-notify-failed', text: notifyFailed }) : null,
       ];
+      const approvalRow = [t.colApproval, approvalCell(c)];
       const rowsDl = [
         [t.colNumber, c.number],
         [t.colKind, labelFor(knownKinds(vocab), c.kind)],
         [t.colStatus, statusCell],
-        [t.colApproval, approvalCell(c)],
+        approvalRow,
         [t.colWaiting, waitingLabel(vocab, c.status, t)],
         [t.colAssignee, personLabel(c.assignee_ref, view.people.names, me && me.person, t, t.noAssignee)],
         [t.colScreen, [place.screen_id, place.feature_id].filter(Boolean).join(' / ') || t.none],
@@ -2229,6 +2238,8 @@
           ? h('div', { class: 'issuepost-inline' }, mark, button(t.resend, { small: true, onclick: function () { guard(resend(c.number, { resend: true }, t.resent, t.resendFailed)); } }))
           : t.notifyNever]);
       }
+      const reason = approvalReasonText(c);
+      if (reason) rowsDl.splice(rowsDl.indexOf(approvalRow) + 1, 0, [t.colApprovalReason, h('div', { class: 'issuepost-text', text: reason })]);
       if (typeof c.people === 'number' && c.people > 0) rowsDl.push([t.colPeople, String(c.people)]);
       const dl = h('dl', { class: 'issuepost-dl' }, rowsDl.map(function (r) {
         return [h('dt', { text: r[0] }), h('dd', null, r[1])];

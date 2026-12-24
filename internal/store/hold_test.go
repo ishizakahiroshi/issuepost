@@ -11,7 +11,10 @@ import (
 )
 
 // scriptDriver は、流れた文を覚えるだけの代わりのドライバ。案件は「承認の要る種別・保留中」の 1 件。
-type scriptDriver struct{ execs []string }
+type scriptDriver struct {
+	execs    []string
+	approval []driver.Value // approvalNoteSQL の答え（無ければ 0 行）
+}
 
 type scriptStmt struct {
 	d *scriptDriver
@@ -40,6 +43,9 @@ func (s *scriptStmt) Exec([]driver.Value) (driver.Result, error) {
 func (s *scriptStmt) Query([]driver.Value) (driver.Rows, error) {
 	if strings.Contains(s.q, "FOR UPDATE") {
 		return &scriptRows{6, []driver.Value{int64(1), "request", "", "new", "on_hold", nil}}, nil
+	}
+	if s.q == approvalNoteSQL {
+		return &scriptRows{3, s.d.approval}, nil
 	}
 	return nil, errors.New("この試験では読まない")
 }
@@ -80,5 +86,27 @@ func TestLeavingHoldClearsHoldUntil(t *testing.T) {
 				t.Errorf("期限を空にしたか: %v（%v のはず）: %s", got, c.want, d.execs[0])
 			}
 		})
+	}
+}
+
+// 承認の理由は、最後に承認が動いた行のもの。種別に連れて動いたのが最後なら、前の判断の理由は返さない。
+func TestApprovalNoteIsLatest(t *testing.T) {
+	if !strings.Contains(approvalNoteSQL, "event_type IN ('approval','approval_follow')") ||
+		!strings.Contains(approvalNoteSQL, "ORDER BY id DESC LIMIT 1") {
+		t.Errorf("連れて動いた行を見ていないか、最後の 1 行でない:\n%s", approvalNoteSQL)
+	}
+	for _, c := range []struct {
+		name string
+		row  []driver.Value
+		want ApprovalNote
+	}{
+		{"人が選んだ", []driver.Value{"approval", "rejected", "理由"}, ApprovalNote{State: "rejected", Note: "理由"}},
+		{"種別に連れて動いた", []driver.Value{"approval_follow", "pending", "種別を直した"}, ApprovalNote{}},
+		{"一度も動いていない", nil, ApprovalNote{}},
+	} {
+		s := &Store{db: sql.OpenDB(&scriptDriver{approval: c.row})}
+		if got, err := s.approvalNote(context.Background(), 1); err != nil || got != c.want {
+			t.Errorf("%s: %+v %v", c.name, got, err)
+		}
 	}
 }

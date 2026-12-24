@@ -661,6 +661,15 @@ test('承認のお願いの結果は、台帳が返したときだけ言葉に�
   assert.deepEqual(c.buildPatchBody({ resend_approval: 'true' }), {});
 });
 
+test('承認の理由は、台帳が返した文字だけを出す', () => {
+  assert.equal(c.approvalReasonText({ approval_reason: ' 設定でできます。\n<b>名前順</b> ' }), '設定でできます。\n<b>名前順</b>');
+  for (const bad of [{}, null, undefined, { approval_reason: '' }, { approval_reason: '  ' }, { approval_reason: 1 }, { approval_reason: null }]) {
+    assert.equal(c.approvalReasonText(bad), '');
+  }
+  // 書く人に、報告した人からも見えることを伝える
+  assert.ok(t.approvalNote.includes('報告した人にも見えます'));
+});
+
 test('続きが残っているあいだは「ありません」と言い切らない', () => {
   assert.equal(c.emptyListText('open', false, t), 'まだ終わっていない案件はありません。');
   assert.equal(c.emptyListText('list', false, t), '案件はありません。');

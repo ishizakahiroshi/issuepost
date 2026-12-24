@@ -1,4 +1,4 @@
-// 1 件の詳細にだけ付けるもの。返事・添付・知らせを送れなかった数。
+// 1 件の詳細にだけ付けるもの。返事・添付・承認の理由・知らせを送れなかった数。
 //
 // 一覧には付けない。一覧が欲しいのは「どれを開くか」を決める材料で、
 // 返事や添付まで並べると、1 回の応答が案件の数だけ膨らむ。
@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -26,6 +27,41 @@ type Extras struct {
 	NotifyFailed int
 	// RoomFailed は、運営側の部屋への知らせ（new_case）を送れなかった数。**運営側にだけ見せる。**
 	RoomFailed int
+	// Approval は、人が最後に承認を選んだときの理由。無ければ中身が空。
+	Approval ApprovalNote
+}
+
+// ApprovalNote は承認を選んだときの理由と、そのとき選んだ承認。
+//
+// 案件の行とは別に引くので、State が案件のいまの承認と同じときだけ、いまの承認の理由として使える。
+type ApprovalNote struct {
+	State string
+	Note  string
+}
+
+// 承認がいちばん最後に動いた 1 行。種別に連れて動いた行（approval_follow）も入れて引く。
+// 外すと、種別を付け直して承認待ちに戻った案件に、前の判断の理由が残って見える。
+const approvalNoteSQL = `
+SELECT event_type, to_value, note FROM case_events
+ WHERE case_id = ? AND event_type IN ('` + EventApproval + `','` + eventApprovalFollow + `')
+ ORDER BY id DESC LIMIT 1`
+
+// approvalNote は、いまの承認になったときの理由を引く。種別に連れて動いたのが最後なら、理由は無い。
+func (s *Store) approvalNote(ctx context.Context, caseID uint64) (ApprovalNote, error) {
+	var (
+		event string
+		out   ApprovalNote
+	)
+	err := s.db.QueryRowContext(ctx, approvalNoteSQL, caseID).Scan(&event, &out.State, &out.Note)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ApprovalNote{}, nil
+	case err != nil:
+		return ApprovalNote{}, fmt.Errorf("store: 承認の理由を引けない")
+	case event != EventApproval:
+		return ApprovalNote{}, nil
+	}
+	return out, nil
 }
 
 const caseRepliesSQL = `
@@ -116,6 +152,9 @@ func (s *Store) CaseExtras(ctx context.Context, caseID uint64) (Extras, error) {
 
 	if err := s.db.QueryRowContext(ctx, notifyFailedSQL, caseID).Scan(&out.NotifyFailed, &out.RoomFailed); err != nil {
 		return Extras{}, fmt.Errorf("store: 知らせの結果を数えられない")
+	}
+	if out.Approval, err = s.approvalNote(ctx, caseID); err != nil {
+		return Extras{}, err
 	}
 	return out, nil
 }

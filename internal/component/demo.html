@@ -88,7 +88,10 @@
       attachments: [{ id: '1', filename: 'screen-before-save.png', mime: 'image/png', size_bytes: 248311 }] },
     { number: 'app_one-11', kind: 'note', status: 'wont_do', approval_state: 'not_required', title: '色を少し明るくしたい',
       body: '見出しの色がやや暗い。', reporter_ref: 'u-4004', assignee_ref: '',
-      place: { screen_id: 'settings', environment: 'staging', version: '1.3.9' }, created_at: ago(200), people: [], replies: [], attachments: [] }
+      place: { screen_id: 'settings', environment: 'staging', version: '1.3.9' }, created_at: ago(200), people: [], replies: [], attachments: [] },
+    { number: 'app_one-10', kind: 'request', status: 'new', approval_state: 'rejected', approval_reason: '同じことが設定の画面でできます。\n「一覧の並び」を <名前順> にしてください。', title: '一覧の並びを覚えておいてほしい',
+      body: '開くたびに登録順へ戻る。', reporter_ref: 'u-1001', assignee_ref: '',
+      place: { screen_id: 'monthly-sheet', environment: 'staging', version: '1.3.9' }, created_at: ago(220), people: [], replies: [], attachments: [] }
   ];
   var unread = { 'app_one-15': true, 'app_one-12': true };
   var notify = { enabled: true, endpoint: null, relay: { last_result: 'no_route', at: ago(5) } };
@@ -115,6 +118,8 @@
       out.replies = c.replies;
       out.attachments = c.attachments;
       out.notify_failed = c.notify_failed || 0;
+      // 見せるのは運営・承認をする人と、報告した人・「同じです」を押した人だけ
+      if (c.approval_reason && (hasRole('operate') || hasRole('approve') || c.reporter_ref === ME.person || c.people.indexOf(ME.person) >= 0)) out.approval_reason = c.approval_reason;
     }
     return out;
   }
@@ -248,7 +253,10 @@
       if (data.approval_state !== undefined && !hasRole('approve')) return fail(403, 'missing_role');
       if (data.assignee_ref !== undefined && !hasRole('assign')) return fail(403, 'missing_role');
       if (data.status !== undefined) target.status = data.status;
-      if (data.approval_state !== undefined) target.approval_state = data.approval_state;
+      if (data.approval_state !== undefined && data.approval_state !== target.approval_state) {
+        target.approval_state = data.approval_state;
+        target.approval_reason = data.note || '';
+      }
       if (data.assignee_ref !== undefined) target.assignee_ref = data.assignee_ref || '';
       if (data.reply !== undefined) {
         replySeq += 1;

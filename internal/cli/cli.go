@@ -238,7 +238,8 @@ type caseView struct {
 		AuthorRef string `json:"author_ref"`
 		RepliedAt string `json:"replied_at"`
 	} `json:"replies"`
-	NotifyFailed int `json:"notify_failed"`
+	NotifyFailed   int    `json:"notify_failed"`
+	ApprovalReason string `json:"approval_reason"`
 }
 
 func (c *client) show(number string) int {
@@ -279,6 +280,9 @@ func renderCase(v caseView) (string, error) {
 	var userText strings.Builder
 	userText.WriteString("件名: " + v.Title + "\n")
 	userText.WriteString("本文:\n" + v.Body + "\n")
+	if v.ApprovalReason != "" {
+		userText.WriteString("承認の理由:\n" + v.ApprovalReason + "\n")
+	}
 	for i, r := range v.Replies {
 		fmt.Fprintf(&userText, "返事 %d（%s・%s）:\n%s\n", i+1, oneLine(r.AuthorRef), oneLine(r.RepliedAt), r.Body)
 	}
