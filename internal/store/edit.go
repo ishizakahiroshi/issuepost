@@ -43,11 +43,49 @@ type Changes struct {
 	// どの語が保留かも設定が決めるので、Terminal と同じく受け口が引いた答えを受け取る。
 	Hold *bool
 
+	// Expected は、変える人の画面に出ていた値。いまの値と食い違えば何も書かずに [ErrCaseChanged]。
+	// nil なら確かめない。変えるものではないので、[Changes.Empty] には数えない。
+	Expected *Expected
+
 	// ActorRef は変えた人。自動で変わるもの（期限切れの繰り上げなど）では空。
 	ActorRef string
 	// Note はこの変更の理由。却下の理由などが入る。
 	// この変更で残る経緯の行すべてに同じものを付ける。
 	Note string
+}
+
+// Expected は、変える人の画面に出ていた値。**nil の項目は確かめない。**
+type Expected struct {
+	Kind          *string
+	Category      *string
+	Status        *string
+	ApprovalState *string
+	Assignee      *string // "" なら担当なし
+}
+
+// ErrCaseChanged は、変える人が画面を開いたあとに、ほかの人が先に変えていた。
+var ErrCaseChanged = errors.New("store: 画面に出ていた値が、いまの値と違う")
+
+// stale は、画面に出ていた値が、いまの値と食い違うかを返す。
+//
+// **入れようとしている値がいまの値と同じ項目は、食い違いにしない。**二度押しや、応答が切れたあとの
+// 押し直しは、自分の 1 回目で値が変わっている。断ると、済んでいる操作が「ほかの人が変えた」になる。
+//
+// 承認は種別に連れて動くので、同じ要求で承認を選んでいないときは、種別が実際に変わる場合だけ見る。
+// 種別の押し直しでは、1 回目に連れて動いた承認が食い違って見える。
+func (e *Expected) stale(ch Changes, kind, category, status, approval, assignee string) bool {
+	if e == nil {
+		return false
+	}
+	differs := func(seen, to *string, now string) bool {
+		return seen != nil && *seen != now && (to == nil || *to != now)
+	}
+	approvalMatters := ch.ApprovalState != nil || (ch.Kind != nil && *ch.Kind != kind)
+	return differs(e.Kind, ch.Kind, kind) ||
+		differs(e.Category, ch.Category, category) ||
+		differs(e.Status, ch.Status, status) ||
+		(approvalMatters && differs(e.ApprovalState, ch.ApprovalState, approval)) ||
+		differs(e.Assignee, ch.Assignee, assignee)
 }
 
 // KindRules は、種別を付け直したときの承認の動かし方。どの種別に承認が要るかは設定が決める。
@@ -122,6 +160,8 @@ VALUES (?,?,?,?,?,?)`
 // **いまの値と同じものを送られたときは、経緯を残さない。**残すと、画面の保存ボタンを
 // 2 回押しただけで「変えた」行が増え、経緯が経緯でなくなる。
 //
+// Expected がいまの値と食い違えば、返事も含めて 1 行も書かずに [ErrCaseChanged] を返す。
+//
 // 戻り値は変更後の案件と、残した経緯の行。範囲の外・番号が無いときは found=false。
 func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Changes) (Case, []AppliedEvent, bool, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -155,6 +195,10 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 		return Case{}, nil, false, nil
 	case err != nil:
 		return Case{}, nil, false, fmt.Errorf("store: 案件を引けない")
+	}
+	// 行を押さえたまま比べる。先に比べてから押さえると、その間の変更を見落とす。
+	if ch.Expected.stale(ch, kind, category, status, approval, assignee.String) {
+		return Case{}, nil, false, ErrCaseChanged
 	}
 
 	var (

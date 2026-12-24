@@ -64,6 +64,9 @@ const (
 	// errNothingToResend は、一度も知らせていない案件の知らせを送り直そうとした。
 	errNothingToResend respond.Code = "nothing_to_resend"
 
+	// errCaseChanged は、画面に出ていた値（expected）が、いまの値と違う。何も書いていない。
+	errCaseChanged respond.Code = "case_changed"
+
 	// errOutOfScope は合言葉の範囲の外。受け口はその外を書かないし返さない。
 	errOutOfScope respond.Code = "out_of_scope"
 

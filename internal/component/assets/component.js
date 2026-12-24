@@ -183,6 +183,10 @@
       changed: '変えました。',
       replied: '送りました。報告した人に知らせが届きます。',
       actionFailed: '変えられませんでした。',
+      // ほかの人が先に変えていたとき（errors.case_changed の言い方を、その場の操作に合わせたもの）
+      conflictReading: 'ほかの人が先に変えました。いまの内容を読み直しています…',
+      conflictReply: 'ほかの人が先に変えました。状態の選択はいまの値に戻りました。いまの内容を確かめてから、状態を選び直して送ってください。',
+      conflictStale: 'ほかの人が先に変えましたが、いまの内容を読み直せませんでした。表示は前のままなので、この窓を閉じて開き直してから操作してください。',
       replyFailed: '送れませんでした。書いた返事は残っています。',
       replyUnknown: '届いたかどうか分かりません。上の状態と返事を確かめて、入っていなければもう一度送ってください。書いた返事は残っています。',
       replyChecking: '届いたかどうか分かりません。確かめています…',
@@ -256,6 +260,7 @@
         unknown_status: '状態が台帳の一覧にありません。画面を開き直してください。',
         unknown_approval_state: '承認の値が台帳の一覧にありません。画面を開き直してください。',
         hold_without_hold_state: '保留の期限は、承認を保留にするときだけ付けられます。',
+        case_changed: 'ほかの人が先に変えました。いまの内容を確かめてから、もう一度操作してください。',
         role_required: 'この操作をする権限がありません。',
         nothing_to_resend: '送り直せる知らせがありません。',
         file_too_large: '画像が大きすぎます。',
@@ -487,6 +492,33 @@
   // 中継の口が付ける X-Issuepost-Person を台帳が使う（取り決め 1）。assignee_ref は変える値そのもの（担当）。
   const PATCH_FIELDS = ['kind', 'category', 'status', 'approval_state', 'note', 'assignee_ref', 'reply'];
 
+  /**
+   * 変える欄について、この画面に出ている値。PATCH の expected に入れて、開いたあとにほかの人が
+   * 変えていたら台帳に断らせる。返事だけなら null（ほかの人が状態を変えても、返事は断らない）。
+   * 種別は承認を連れて動かすので、承認も一緒に見る。
+   */
+  function expectedFor(c, changes) {
+    const ch = changes || {};
+    const out = {};
+    if (hasOwn(ch, 'kind')) { out.kind = c.kind; out.approval_state = c.approval_state; }
+    if (hasOwn(ch, 'category')) out.category = c.category;
+    if (hasOwn(ch, 'status')) out.status = c.status;
+    if (hasOwn(ch, 'approval_state')) out.approval_state = c.approval_state;
+    if (hasOwn(ch, 'assignee_ref')) out.assignee_ref = c.assignee_ref;
+    return Object.keys(out).length > 0 ? out : null;
+  }
+
+  /** expected の決まった 5 欄だけを写す。区分の無い案件は空文字、担当のいない案件は null にそろえる。 */
+  function copyExpected(src) {
+    const out = {};
+    ['kind', 'status', 'approval_state'].forEach(function (key) {
+      if (typeof src[key] === 'string') out[key] = src[key];
+    });
+    if (hasOwn(src, 'category')) out.category = typeof src.category === 'string' ? src.category : '';
+    if (hasOwn(src, 'assignee_ref')) out.assignee_ref = typeof src.assignee_ref === 'string' && src.assignee_ref !== '' ? src.assignee_ref : null;
+    return out;
+  }
+
   /** PATCH の本文。決まった欄だけを写し、人を表す欄は呼ぶ側が何を渡しても入れない。 */
   function buildPatchBody(changes) {
     const src = changes || {};
@@ -497,6 +529,10 @@
       if (key === 'assignee_ref' && v === null) out[key] = null; // 担当を外す
       else if (typeof v === 'string') out[key] = v;
     });
+    if (src.expected && typeof src.expected === 'object') {
+      const expected = copyExpected(src.expected);
+      if (Object.keys(expected).length > 0) out.expected = expected;
+    }
     if (src.resend === true) out.resend = true; // 最後の知らせを送り直す（ほかの欄と一緒には送らない）
     if (src.resend_approval === true) out.resend_approval = true; // 承認のお願いを送り直す（同じ）
     return out;
@@ -962,6 +998,7 @@
     imageRejectMessage: imageRejectMessage,
     buildCasePayload: buildCasePayload,
     buildPatchBody: buildPatchBody,
+    expectedFor: expectedFor,
     buildPeopleBody: buildPeopleBody,
     draftKey: draftKey,
     isDraftEmpty: isDraftEmpty,
@@ -2093,7 +2130,11 @@
 
     async function decideKind(c, kind) {
       lockControls(d, true);
-      const res = await api('PATCH', casePath(c.number), { json: buildPatchBody({ kind: kind }) });
+      const res = await api('PATCH', casePath(c.number), { json: buildPatchBody({ kind: kind, expected: { kind: c.kind } }) });
+      if (!res.ok && res.code === 'case_changed') {
+        await showRowConflict(c.number);
+        return;
+      }
       lockControls(d, false);
       if (current !== d) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
@@ -2110,6 +2151,25 @@
       renderRows();
       showMsg(listMsg, fmt(t.kindDecided, { number: c.number, kind: labelFor(knownKinds(view.vocab), res.data.kind) }), 'ok');
       const row = rows.querySelector('button[data-number="' + cssEscape(c.number) + '"]');
+      if (row) row.focus();
+    }
+
+    /** 一覧で決めようとした行を、ほかの人が先に変えていた。その行を新しくしてから伝える。 */
+    async function showRowConflict(number) {
+      delete view.picked[number];
+      let fresh = false;
+      try {
+        const res = await api('GET', casePath(number));
+        fresh = res.ok && !!res.data && typeof res.data.number === 'string';
+        if (fresh) view.cases = view.cases.map(function (x) { return x.number === number ? Object.assign({}, x, res.data) : x; });
+      } finally {
+        lockControls(d, false);
+      }
+      if (current !== d) return;
+      showMsg(listMsg, [fmt(t.kindDecideFailed, { number: number }), fresh ? t.errors.case_changed : t.conflictStale], 'error');
+      if (listView.hidden) return;
+      renderRows();
+      const row = rows.querySelector('button[data-number="' + cssEscape(number) + '"]');
       if (row) row.focus();
     }
 
@@ -2339,9 +2399,41 @@
       const person = view.me && typeof view.me.person === 'string' ? view.me.person : '';
       const out = [];
 
+      /** 台帳へ送る。画面に出ている値を添えて、開いたあとにほかの人が変えていたら断らせる。 */
+      function sendPatch(changes) {
+        return api('PATCH', casePath(c.number), { json: buildPatchBody(Object.assign({}, changes, { expected: expectedFor(c, changes) })) });
+      }
+
+      /**
+       * ほかの人が先に変えていた。いまの内容を読み直してから伝える。
+       * **読み直して描き終えるまで操作を止めたままにする。**先に解くと、古い表示のままもう一度押せる。
+       * 書きかけの返事は replyDrafts が、承認の理由はここで戻す（承認の欄が無くなっていれば戻さない）。
+       */
+      async function showConflict(failed, fresh, focusKey) {
+        const before = detailView.querySelector('[data-keep="approval-note"]');
+        const note = before ? before.value : '';
+        showMsg(detailMsg(), t.conflictReading);
+        let reloaded = false;
+        try {
+          reloaded = await reloadDetail(c.number, '', focusKey, true);
+        } finally {
+          lockControls(d, false);
+        }
+        if (current !== d || view.openNumber !== c.number || detailView.hidden) return;
+        const after = reloaded ? detailView.querySelector('[data-keep="approval-note"]') : null;
+        if (after && note) after.value = note;
+        showMsg(detailMsg(), [failed, reloaded ? fresh : t.conflictStale], 'error');
+        // 知らせの欄は操作の下にある。隠れたままだと、選択が戻ったことに気づかず、返事だけを送ってしまう
+        detailMsg().scrollIntoView({ block: 'nearest' });
+      }
+
       async function patch(changes, focusKey) {
         lockControls(d, true);
-        const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
+        const res = await sendPatch(changes);
+        if (!res.ok && res.code === 'case_changed') {
+          await showConflict(t.actionFailed, t.errors.case_changed, focusKey);
+          return;
+        }
         lockControls(d, false);
         if (current !== d) return;
         if (!res.ok) {
@@ -2405,7 +2497,12 @@
               return;
             }
             lockControls(d, true);
-            const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
+            const res = await sendPatch(changes);
+            if (!res.ok && res.code === 'case_changed') {
+              const withReply = hasOwn(changes, 'reply');
+              await showConflict(withReply ? t.replyFailed : t.actionFailed, withReply ? t.conflictReply : t.errors.case_changed, 'status');
+              return;
+            }
             if (outcomeUnknown(res)) {
               // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す。
               // **確かめ終わるまで操作を止めたままにする。**先に解くと、届いている返事をもう一度送れてしまう
@@ -2440,7 +2537,7 @@
         const sel = h('select', { id: uid('approval'), class: 'issuepost-input', 'data-focus-key': 'approval' }, vocab.approval_states.map(function (s) {
           return h('option', { value: s.id, text: labelFor(vocab.approval_states, s.id), selected: s.id === c.approval_state });
         }));
-        const note = h('input', { id: uid('note'), class: 'issuepost-input', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off' });
+        const note = h('input', { id: uid('note'), class: 'issuepost-input', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off', 'data-keep': 'approval-note' });
         const apply = button(t.apply, { small: true, primary: true, disabled: true });
         sel.addEventListener('change', function () { apply.disabled = sel.value === c.approval_state; });
         apply.addEventListener('click', function () {

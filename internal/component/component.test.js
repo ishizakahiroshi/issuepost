@@ -661,6 +661,27 @@ test('承認のお願いの結果は、台帳が返したときだけ言葉に�
   assert.deepEqual(c.buildPatchBody({ resend_approval: 'true' }), {});
 });
 
+test('変える欄について、画面に出ていた値を expected で送る', () => {
+  const kase = { number: 'app_one-1', kind: 'unsorted', status: 'new', approval_state: 'not_required', assignee_ref: null, reporter_ref: 'u-1001' };
+  const body = (item, ch) => c.buildPatchBody(Object.assign({}, ch, { expected: c.expectedFor(item, ch) }));
+  assert.deepEqual(body(kase, { status: 'done', reply: '直りました' }), { status: 'done', reply: '直りました', expected: { status: 'new' } });
+  // 種別は承認を連れて動かすので、承認も見る。区分の無い案件は空文字
+  assert.deepEqual(body(kase, { kind: 'bug', category: 'sales' }), { kind: 'bug', category: 'sales', expected: { kind: 'unsorted', approval_state: 'not_required', category: '' } });
+  assert.deepEqual(body(kase, { approval_state: 'approved', note: 'x' }).expected, { approval_state: 'not_required' });
+  // 担当なしは null（台帳が欄を返さないときも）
+  assert.deepEqual(body(kase, { assignee_ref: 'u-1' }).expected, { assignee_ref: null });
+  assert.deepEqual(body({ status: 'new' }, { assignee_ref: 'u-1' }).expected, { assignee_ref: null });
+  assert.deepEqual(body({ assignee_ref: 'u-2' }, { assignee_ref: null }), { assignee_ref: null, expected: { assignee_ref: 'u-2' } });
+  // 返事だけ・送り直しには付けない
+  assert.deepEqual(body(kase, { reply: '返事' }), { reply: '返事' });
+  assert.deepEqual(body(kase, { resend: true }), { resend: true });
+  // 決まった 5 欄だけ
+  assert.deepEqual(c.buildPatchBody({ status: 'done', expected: { status: 'new', actor_ref: 'u-1', reporter_ref: 'u-1', title: 'x' } }), { status: 'done', expected: { status: 'new' } });
+  assertNoPersonFields(c.buildPatchBody({ status: 'done', expected: kase }), 'expected');
+  assert.deepEqual(c.buildPatchBody({ status: 'done', expected: {} }), { status: 'done' });
+  assert.equal(c.errorMessage({ status: 409, code: 'case_changed' }, t), t.errors.case_changed);
+});
+
 test('承認の理由は、台帳が返した文字だけを出す', () => {
   assert.equal(c.approvalReasonText({ approval_reason: ' 設定でできます。\n<b>名前順</b> ' }), '設定でできます。\n<b>名前順</b>');
   for (const bad of [{}, null, undefined, { approval_reason: '' }, { approval_reason: '  ' }, { approval_reason: 1 }, { approval_reason: null }]) {

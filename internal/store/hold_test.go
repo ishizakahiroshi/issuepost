@@ -14,6 +14,7 @@ import (
 type scriptDriver struct {
 	execs    []string
 	approval []driver.Value // approvalNoteSQL の答え（無ければ 0 行）
+	locked   []driver.Value // 書き換える前の案件（無ければ下の「保留中」の 1 件）
 }
 
 type scriptStmt struct {
@@ -42,6 +43,9 @@ func (s *scriptStmt) Exec([]driver.Value) (driver.Result, error) {
 }
 func (s *scriptStmt) Query([]driver.Value) (driver.Rows, error) {
 	if strings.Contains(s.q, "FOR UPDATE") {
+		if s.d.locked != nil {
+			return &scriptRows{6, append([]driver.Value(nil), s.d.locked...)}, nil
+		}
 		return &scriptRows{6, []driver.Value{int64(1), "request", "", "new", "on_hold", nil}}, nil
 	}
 	if s.q == approvalNoteSQL {
@@ -108,5 +112,67 @@ func TestApprovalNoteIsLatest(t *testing.T) {
 		if got, err := s.approvalNote(context.Background(), 1); err != nil || got != c.want {
 			t.Errorf("%s: %+v %v", c.name, got, err)
 		}
+	}
+}
+
+// 画面に出ていた値がいまの値と違えば、返事も含めて 1 行も書かずに断る。
+// 二度押しと、応答が切れたあとの押し直しは断らない。
+func TestUpdateCaseExpected(t *testing.T) {
+	str := func(v string) *string { return &v }
+	no := false
+	rules := &KindRules{NeedsApproval: func(k string) bool { return k == "request" }, Pending: "pending", Free: "not_required"}
+	// 並びは id・種別・区分・状態・承認・担当
+	row := func(kind, category, status, approval string, assignee driver.Value) []driver.Value {
+		return []driver.Value{int64(1), kind, category, status, approval, assignee}
+	}
+	pending := row("request", "", "new", "pending", nil)
+	for _, c := range []struct {
+		name    string
+		now     []driver.Value
+		ch      Changes
+		changed bool // 断るか
+		writes  int  // 流れる文の数
+	}{
+		{"却下されたあとに承認を押した", row("request", "", "new", "rejected", nil),
+			Changes{ApprovalState: str("approved"), Hold: &no, Expected: &Expected{ApprovalState: str("pending")}}, true, 0},
+		{"状態と返事。状態がもう変わっている", row("bug", "", "done", "not_required", nil),
+			Changes{Status: str("in_progress"), Terminal: &no, Reply: str("返事"), Expected: &Expected{Status: str("new")}}, true, 0},
+		{"種別を付けるあいだに、別の種別が付いた", row("bug", "", "new", "not_required", nil),
+			Changes{Kind: str("request"), KindRules: rules, Expected: &Expected{Kind: str("unsorted"), ApprovalState: str("not_required")}}, true, 0},
+		{"種別を付けるあいだに、承認が動いた", row("budget", "", "new", "approved", nil),
+			Changes{Kind: str("request"), KindRules: rules, Expected: &Expected{Kind: str("budget"), ApprovalState: str("pending")}}, true, 0},
+		{"区分が付いていた", row("bug", "stock", "new", "not_required", nil),
+			Changes{Category: str("sales"), Expected: &Expected{Category: str("")}}, true, 0},
+		{"担当がもういる", row("bug", "", "new", "not_required", "u-1002"),
+			Changes{Assignee: str("u-1001"), Expected: &Expected{Assignee: str("")}}, true, 0},
+
+		{"変わっていない", pending, Changes{ApprovalState: str("approved"), Hold: &no, Expected: &Expected{ApprovalState: str("pending")}}, false, 2},
+		{"担当なしのまま", pending, Changes{Assignee: str("u-1001"), Expected: &Expected{Assignee: str("")}}, false, 2},
+		{"区分なしのまま", pending, Changes{Category: str("sales"), Expected: &Expected{Category: str("")}}, false, 2},
+		// 1 回目で種別が変わり、承認も連れて動いている
+		{"種別の二度押し", pending, Changes{Kind: str("request"), KindRules: rules,
+			Expected: &Expected{Kind: str("unsorted"), ApprovalState: str("not_required")}}, false, 0},
+		{"承認の二度押し", row("request", "", "new", "approved", nil),
+			Changes{ApprovalState: str("approved"), Hold: &no, Expected: &Expected{ApprovalState: str("pending")}}, false, 0},
+		{"担当の二度押し", row("bug", "", "new", "not_required", "u-1001"),
+			Changes{Assignee: str("u-1001"), Expected: &Expected{Assignee: str("")}}, false, 0},
+		{"確かめない（expected なし）", row("request", "", "new", "rejected", nil),
+			Changes{ApprovalState: str("approved"), Hold: &no}, false, 2},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := &scriptDriver{locked: c.now}
+			s := &Store{db: sql.OpenDB(d)}
+			// 通ったときは、変更後の案件を読むところで別のエラーになって止まる。
+			_, _, _, err := s.UpdateCase(context.Background(), Filter{}, "app_one-1", c.ch)
+			if errors.Is(err, ErrCaseChanged) != c.changed {
+				t.Errorf("断ったか: %v（%v のはず）", err, c.changed)
+			}
+			if len(d.execs) != c.writes {
+				t.Errorf("流れた文が違う: %q", d.execs)
+			}
+		})
+	}
+	if !(Changes{Expected: &Expected{Status: str("new")}}).Empty() {
+		t.Error("expected だけの変更が「変更あり」になる")
 	}
 }
