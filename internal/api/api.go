@@ -320,7 +320,7 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 
 	// 新しい案件は、運営側の部屋へ知らせる（設計文書 §8）。人の報告も、検知した異常も。
 	// 既にあったものを返しただけのときは、新しく入っていないので知らせない。
-	// 検知した異常は同じ指紋なら同じ案件になるので、同じ異常が続いても知らせは 1 通で済む。
+	// 同じ異常は、案件は並べて残し、部屋への知らせだけを最初の 1 回にする（省くのは notify の側）。
 	if !created.Existed {
 		s.dispatch(notify.Event{CaseID: created.ID, Trigger: notify.TriggerNewCase, Actor: newCase.ReporterRef})
 		if s.cfg.Kinds.NeedsApproval(newCase.Kind) {

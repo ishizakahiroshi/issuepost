@@ -35,6 +35,8 @@ const (
 	// ResultNotAttempted は、送信待ちの列が満杯か、1 つの出来事にかける時間を使い切って、
 	// 送信処理を試行できなかった。
 	ResultNotAttempted = "not_attempted"
+	// ResultSkippedRepeat は、同じ異常の終わっていない案件を既に部屋へ知らせてあるので送らなかった。
+	ResultSkippedRepeat = store.ResultSkippedRepeat
 )
 
 // 届け方。notify_deliveries.route に入る。
@@ -82,6 +84,7 @@ type Store interface {
 	SetEndpointStatus(ctx context.Context, tenant, person, status string) error
 	RecordDeliveries(ctx context.Context, rows []store.Delivery) error
 	MarkReplyDelivered(ctx context.Context, replyID uint64) error
+	RoomKnowsAnomaly(ctx context.Context, caseID uint64) (bool, error)
 }
 
 // Change は 1 つの変更。状態・承認・担当のどれか。
@@ -136,6 +139,8 @@ type Notifier struct {
 	wg     sync.WaitGroup
 	// budget は 1 つの出来事にかける時間の上限。送る相手が何人いても、ここで切る。
 	budget time.Duration
+	// anomalies は、いま部屋へ送っている途中の異常。続けて届いた同じ異常を、同時に送らないため。
+	anomalies sync.Map
 }
 
 // New は知らせを送る口を作る。cfg は [Config.Validate] を通したもの。
@@ -406,14 +411,41 @@ func (n *Notifier) deliver(ev Event) {
 	)
 }
 
-// toOperatorRoom は新しい人の報告を運営側の部屋へ知らせる。部屋が設定に無いか、
+// anomalyKey は「同じ異常」の見分け。環境か顧客が違えば、別の異常として知らせる。
+type anomalyKey struct{ source, tenant, environment, fingerprint string }
+
+// toOperatorRoom は新しい案件を運営側の部屋へ知らせる。部屋が設定に無いか、
 // 止める設定（enabled = false）があれば送らない。
+//
+// **同じ異常は最初の 1 回だけ送る。**部屋へ知らせてある終わっていない案件があるときだけ省く。
+// 前の知らせが届いていなければ、次の 1 件で送る（誰も知らないままにしない）。
 func (n *Notifier) toOperatorRoom(ctx context.Context, ev Event, notice store.Notice, msg message) {
 	if !n.cfg.OperatorRoom.On() {
 		return
 	}
-	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
-	r := n.postForm(ctx, room, msg)
+	r := ""
+	if notice.Fingerprint != "" {
+		key := anomalyKey{notice.Source, notice.TenantRef, notice.Environment, notice.Fingerprint}
+		if _, sending := n.anomalies.LoadOrStore(key, true); sending {
+			// 送れたかはまだ分からないので、結果の行は残さない。
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number),
+				oplog.Str("trigger", TriggerNewCase), oplog.Str("result", "same_anomaly_in_flight"))
+			return
+		}
+		// 結果を残し終えてから外す。先に外すと、次の 1 件が「まだ知らせていない」と読む。
+		defer n.anomalies.Delete(key)
+		known, err := n.st.RoomKnowsAnomaly(ctx, ev.CaseID)
+		if err != nil {
+			// 確かめられないときは送る。二重に届くほうが、届かないより軽い。
+			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "repeat_unreadable"))
+		}
+		if known {
+			r = ResultSkippedRepeat
+		}
+	}
+	if r == "" {
+		r = n.postForm(ctx, strings.TrimSpace(n.cfg.OperatorRoom.URL), msg)
+	}
 	row := store.Delivery{CaseID: ev.CaseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: r}
 	recCtx, cancel := recordContext()
 	defer cancel()

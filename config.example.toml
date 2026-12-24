@@ -229,7 +229,8 @@ url = "https://relay.example.com/v1/send"
 key = "replace-me-with-the-relay-key"
 env = "本番"
 
-# 新しい人の報告を知らせる運営側の部屋。書かなければ送らない。
+# 新しい案件（人の報告と、検知した異常）を知らせる運営側の部屋。書かなければ送らない。
+# 同じ異常が続くときは、最初の 1 回だけ送る（終わっていない案件があるあいだ）。
 # 止めるときは enabled = false（url は残しておけるので、戻すときに宛先を探し直さなくてよい）。
 # enabled を書かなければ送る。止めても url の検査はする。
 [notify.operator_room]

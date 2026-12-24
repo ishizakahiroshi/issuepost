@@ -1311,7 +1311,7 @@ func TestNewCaseDispatch(t *testing.T) {
 		t.Fatalf("既にあったもので知らせた: %+v", n.snapshot())
 	}
 
-	// 新しく検知した異常は知らせる。同じ指紋で既にあったもの（Existed）は知らせない。
+	// 新しく検知した異常は知らせる。既にあったもの（Existed）は知らせない。
 	detected := `{"origin":"detected","kind":"bug","title":"t","body":"b","fingerprint":"` + fingerprint + `"}`
 	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new"}
 	h.post(keyAppOne, detected)
@@ -1322,7 +1322,7 @@ func TestNewCaseDispatch(t *testing.T) {
 	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new", Existed: true}
 	h.post(keyAppOne, detected)
 	if len(n.snapshot()) != 2 {
-		t.Errorf("同じ指紋の異常で 2 回知らせた: %+v", n.snapshot())
+		t.Errorf("既にあった異常で 2 回知らせた: %+v", n.snapshot())
 	}
 }
 
@@ -1354,7 +1354,8 @@ func (s *noticeStore) RecordDeliveries(_ context.Context, rows []store.Delivery)
 	s.delivered = append(s.delivered, rows...)
 	return nil
 }
-func (s *noticeStore) MarkReplyDelivered(context.Context, uint64) error { return nil }
+func (s *noticeStore) RoomKnowsAnomaly(context.Context, uint64) (bool, error) { return false, nil }
+func (s *noticeStore) MarkReplyDelivered(context.Context, uint64) error       { return nil }
 
 // 中継へ届かなくても、状態の変更は 200 で返る。届かなかったことは理由つきで残る。
 func TestDeliveryFailureDoesNotFailRequest(t *testing.T) {

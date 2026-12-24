@@ -41,6 +41,12 @@ type fakeStore struct {
 	statuses  map[string]string
 	rows      []store.Delivery
 	delivered []uint64
+	// cases は案件ごとの中身。書いていない番号は notice を返す。
+	cases map[uint64]store.Notice
+	// closed は終わった案件。
+	closed map[uint64]bool
+	// knowsErr は、同じ異常の知らせを引くときの失敗。
+	knowsErr error
 }
 
 func newFakeStore() *fakeStore {
@@ -55,9 +61,12 @@ func newFakeStore() *fakeStore {
 	}
 }
 
-func (s *fakeStore) CaseForNotice(context.Context, uint64) (store.Notice, bool, error) {
+func (s *fakeStore) CaseForNotice(_ context.Context, id uint64) (store.Notice, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if c, ok := s.cases[id]; ok {
+		return c, true, nil
+	}
 	return s.notice, true, nil
 }
 

@@ -30,10 +30,12 @@ type Notice struct {
 	Environment string // 発生した環境（空のこともある）
 	ScreenID    string // 発生した画面（空のこともある）
 	Status      string // いまの状態（送り直すときに載せる）
+	Fingerprint string // 検知した異常の指紋（人の報告では空）
 }
 
 const noticeSQL = `
-SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, ''), origin, kind, environment, screen_id, status
+SELECT number, source, tenant_ref, title, COALESCE(reporter_ref, ''), origin, kind, environment, screen_id, status,
+       COALESCE(fingerprint, '')
 FROM cases WHERE id = ?`
 
 const noticePeopleSQL = `
@@ -43,7 +45,7 @@ SELECT reporter_ref FROM case_people WHERE case_id = ? ORDER BY id`
 func (s *Store) CaseForNotice(ctx context.Context, caseID uint64) (Notice, bool, error) {
 	var n Notice
 	err := s.db.QueryRowContext(ctx, noticeSQL, caseID).
-		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef, &n.Origin, &n.Kind, &n.Environment, &n.ScreenID, &n.Status)
+		Scan(&n.Number, &n.Source, &n.TenantRef, &n.Title, &n.ReporterRef, &n.Origin, &n.Kind, &n.Environment, &n.ScreenID, &n.Status, &n.Fingerprint)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return Notice{}, false, nil
@@ -76,7 +78,34 @@ type Delivery struct {
 	TriggerID uint64 // case_events か case_replies の行。new_case は 0（NULL で入る）
 	PersonRef string // 運営側の部屋あては空（NULL で入る）
 	Route     string // relay / endpoint / operator_room
-	Result    string // ok / skipped_disabled / no_route / http_error / bad_response / timeout / network / not_allowed
+	Result    string // ok / skipped_disabled / no_route / http_error / bad_response / timeout / network / not_allowed / not_attempted / skipped_repeat
+}
+
+// ResultSkippedRepeat は、同じ異常を既に知らせてあるので部屋へ送らなかった印（Delivery.Result）。
+const ResultSkippedRepeat = "skipped_repeat"
+
+// roomKnowsAnomalySQL は、同じ異常の終わっていない案件が、部屋へ知らせてあるかを見る。
+//
+// 省いた行（skipped_repeat）も「知らせてある」に数える。最初の 1 件だけを終わらせても、
+// 残りの案件が続いているあいだは、また知らせ始めないようにするため。
+const roomKnowsAnomalySQL = `
+SELECT EXISTS (
+  SELECT 1 FROM cases c
+    JOIN cases o ON o.source = c.source AND o.fingerprint = c.fingerprint
+                AND o.tenant_ref = c.tenant_ref AND o.environment = c.environment
+                AND o.id <> c.id AND o.closed_at IS NULL
+    JOIN notify_deliveries d ON d.case_id = o.id AND d.trigger_type = 'new_case'
+                            AND d.result IN ('ok', 'skipped_repeat')
+   WHERE c.id = ?)`
+
+// RoomKnowsAnomaly は、この案件と同じ異常（アプリ・顧客・環境・指紋が同じ）を、
+// 終わっていない別の案件で、もう運営側の部屋へ知らせてあるかを返す。人の報告では必ず false。
+func (s *Store) RoomKnowsAnomaly(ctx context.Context, caseID uint64) (bool, error) {
+	var known bool
+	if err := s.db.QueryRowContext(ctx, roomKnowsAnomalySQL, caseID).Scan(&known); err != nil {
+		return false, fmt.Errorf("store: 同じ異常の知らせを引けない")
+	}
+	return known, nil
 }
 
 // RecordDeliveries は送った結果をまとめて残す。追記だけ。

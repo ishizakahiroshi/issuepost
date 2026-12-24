@@ -38,7 +38,7 @@ SELECT id, ref, filename, mime, size_bytes, sha256, deleted_at, deleted_reason
 
 // notifyFailedSQL は「送れなかったまま、まだ届いていない」知らせの数を数える。
 //
-// 数えるのは、結果が ok と skipped_disabled 以外の行のうち、**同じ出来事
+// 数えるのは、結果が ok と skipped_disabled と skipped_repeat 以外の行のうち、**同じ出来事
 // （trigger_type と trigger_id）を同じ宛先（person_ref）へ ok で届けた行が、それより後に無い**もの。
 //   - 中継で no_route になり、本人の登録へ回って ok で届いた人は数えない（後に ok がある）
 //   - 同じ出来事で、ほかの人に届いたかどうかは関係しない（宛先ごとに見る）
@@ -56,7 +56,7 @@ SELECT COUNT(CASE WHEN d.trigger_type <> 'new_case' THEN 1 END),
        COUNT(CASE WHEN d.trigger_type = 'new_case' THEN 1 END)
   FROM notify_deliveries d
  WHERE d.case_id = ?
-   AND d.result NOT IN ('ok', 'skipped_disabled')
+   AND d.result NOT IN ('ok', 'skipped_disabled', 'skipped_repeat')
    AND d.trigger_type <> 'approval_request'
    AND NOT EXISTS (
      SELECT 1 FROM notify_deliveries o
