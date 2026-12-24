@@ -449,6 +449,10 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, resendWhat, int,
 		terminal := s.cfg.Statuses.IsTerminal(req.Status.value)
 		ch.Terminal = &terminal
 	}
+	if req.ApprovalState.set {
+		hold := req.ApprovalState.value == s.cfg.Approvals.Hold
+		ch.Hold = &hold
+	}
 	if req.Resend || req.ResendApproval {
 		if !ch.Empty() || req.Note != "" || (req.Resend && req.ResendApproval) {
 			return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest

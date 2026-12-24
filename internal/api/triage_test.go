@@ -340,3 +340,19 @@ func TestApprovalRequestResultAndResend(t *testing.T) {
 		t.Error("終わった案件にお願いの結果を出している")
 	}
 }
+
+// 承認を変えるときは、変更後が保留かどうかを台帳へ渡す（保留から外れたら、台帳が解除期限を空にする）。
+func TestPatchTellsWhetherHold(t *testing.T) {
+	h := newHarness(t)
+	h.ledger.itemFound = true
+	for value, want := range map[string]bool{"approved": false, "on_hold": true} {
+		h.patch(`{"approval_state":"` + value + `"}`)
+		if got := h.ledger.lastChanges.Hold; got == nil || *got != want {
+			t.Errorf("%s: 保留かどうかが渡っていない: %v", value, got)
+		}
+	}
+	h.patch(`{"status":"done"}`)
+	if h.ledger.lastChanges.Hold != nil {
+		t.Error("承認に触らないのに、保留かどうかを渡している")
+	}
+}

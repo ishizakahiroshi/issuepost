@@ -39,6 +39,10 @@ type Changes struct {
 	// 受け口が引いた答えを受け取り、closed_at の出し入れだけを行う。
 	Terminal *bool
 
+	// Hold は、変更後の承認が保留かどうか。ApprovalState が nil なら nil。
+	// どの語が保留かも設定が決めるので、Terminal と同じく受け口が引いた答えを受け取る。
+	Hold *bool
+
 	// ActorRef は変えた人。自動で変わるもの（期限切れの繰り上げなど）では空。
 	ActorRef string
 	// Note はこの変更の理由。却下の理由などが入る。
@@ -197,6 +201,10 @@ func (s *Store) UpdateCase(ctx context.Context, f Filter, number string, ch Chan
 		sets = append(sets, "approval_state = ?")
 		setArgs = append(setArgs, *ch.ApprovalState)
 		events = append(events, AppliedEvent{Type: EventApproval, From: approval, To: *ch.ApprovalState})
+		// 保留の解除期限は、保留のときだけ持てる。
+		if ch.Hold != nil && !*ch.Hold && ch.HoldUntil == nil {
+			sets = append(sets, "hold_until = NULL")
+		}
 	}
 	// 担当も、状態・承認と同じ追記の表に残す。外したときの to_value は空文字
 	// （列が NOT NULL のため。いなかったときの from_value は NULL）。
