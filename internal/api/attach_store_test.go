@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -21,6 +23,8 @@ const attachPath = "/v1/cases/app_one-41/attachments"
 type memFiles struct {
 	mu    sync.Mutex
 	blobs map[string][]byte
+	// afterPut は、置き終わったところで呼ぶ。エラーを返すと、置けたのに失敗と答えた形になる。
+	afterPut func() error
 }
 
 func (m *memFiles) Put(ctx context.Context, name string, data []byte) (string, error) {
@@ -30,6 +34,11 @@ func (m *memFiles) Put(ctx context.Context, name string, data []byte) (string, e
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.blobs[name] = data
+	if m.afterPut != nil {
+		if err := m.afterPut(); err != nil {
+			return "", err
+		}
+	}
 	return name, nil
 }
 
@@ -137,5 +146,58 @@ func TestBlobNameFitsFilesystem(t *testing.T) {
 	name := blobName("app_one-41", strings.Repeat("a", 64), strings.Repeat("画", 100)+".png")
 	if len(name) > 255 || !bytes.ContainsRune([]byte(name), '画') || strings.ContainsRune(name, '�') {
 		t.Errorf("置き場の名前が使えない形: %d バイト %q", len(name), name)
+	}
+}
+
+// uploadRequest は 1 件ぶんの multipart の要求。要求の context を差し替えるときに使う。
+func uploadRequest(t *testing.T, ctx context.Context, data []byte) *http.Request {
+	t.Helper()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", "a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, attachPath, &buf)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+keyAppOne)
+	return r
+}
+
+// 送っている途中で相手が切れても、台帳に行の無い実体を置き場に残さない。
+func TestClientGoneLeavesNoOrphan(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		rowFails  bool // 行を足せない
+		putFails  bool // 置けたのに、置き場から返事が来ない
+		wantBlobs int
+	}{
+		{"置いたあとで切れた", false, false, 1},
+		{"置いたあとで切れて、行も足せない", true, false, 0},
+		{"置けたかどうか分からない", false, true, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, l, f := newStoreHarness(t)
+			l.fail = c.rowFails
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.afterPut = func() error {
+				cancel()
+				if c.putFails {
+					return errors.New("synthetic")
+				}
+				return nil
+			}
+			h.handler.ServeHTTP(httptest.NewRecorder(), uploadRequest(t, ctx, []byte("x")))
+			if f.count() != c.wantBlobs || len(l.rows) != c.wantBlobs {
+				t.Errorf("実体 %d・行 %d（どちらも %d のはず）: %s", f.count(), len(l.rows), c.wantBlobs, h.logs.String())
+			}
+		})
 	}
 }

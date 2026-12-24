@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -216,14 +217,21 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	// **置いてから行を入れる。**先に行を入れると、置くのに失敗したときに
 	// 実体の無い参照が残る。逆の順なら、失敗したぶんは置き場の孤児で済み、
 	// こちらから消しに行ける。
-	ref, err := s.files.Put(r.Context(), blobName(number, digest, filename), data)
+	name := blobName(number, digest, filename)
+	ref, err := s.files.Put(r.Context(), name, data)
 	if err != nil {
+		// 置けたのに返事だけが届かなかったこともある（時間切れ・相手が切れた）ので、消しに行く。
+		s.discardBlob(app.Name, name)
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errAttachmentsOff))
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
 		return
 	}
 
-	id, found, err := s.ledger.AddAttachment(r.Context(), c.filter(), number, store.NewAttachment{
+	// **ここからは、相手が切れても続ける。**置いた実体に行が付かないまま止まると、期限の片づけにも
+	// 容量の計算にも入らない実体が残る。
+	saveCtx, cancel := afterPut(r.Context())
+	defer cancel()
+	id, found, err := s.ledger.AddAttachment(saveCtx, c.filter(), number, store.NewAttachment{
 		Ref:       ref,
 		Filename:  filename,
 		Mime:      mimeType,
@@ -232,15 +240,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	})
 	if err != nil || !found {
 		// 行が入らなかったので、置いたものを引き取る。
-		// 消せなくても、記録に無い実体が 1 つ残るだけで、参照は生まれない。
-		if rmErr := s.files.Remove(r.Context(), ref); rmErr != nil {
-			s.logger.Print(
-				oplog.Str("app", app.Name),
-				oplog.Str("op", "attach"),
-				oplog.Str("error", "orphan_blob"),
-				oplog.Str("ref", ref),
-			)
-		}
+		s.discardBlob(app.Name, ref)
 		if err != nil {
 			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 			return
@@ -263,6 +263,30 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		Size:     uint64(len(data)),
 		SHA256:   digest,
 	})
+}
+
+// afterPutTimeout は、置いたあとの保存と引き取りにかける時間の上限。
+const afterPutTimeout = 10 * time.Second
+
+// afterPut は、要求の相手が切れても止まらない、時間の上限だけを持つ context を返す。
+func afterPut(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), afterPutTimeout)
+}
+
+// discardBlob は、行の付かなかった実体を置き場から引き取る。
+//
+// 消せなくても、記録に無い実体が 1 つ残るだけで、参照は生まれない。運用ログに参照を残す。
+func (s *Server) discardBlob(app, ref string) {
+	ctx, cancel := afterPut(context.Background())
+	defer cancel()
+	if err := s.files.Remove(ctx, ref); err != nil && !errors.Is(err, blobs.ErrNotFound) {
+		s.logger.Print(
+			oplog.Str("app", app),
+			oplog.Str("op", "attach"),
+			oplog.Str("error", "orphan_blob"),
+			oplog.Str("ref", ref),
+		)
+	}
 }
 
 // readFilePart は multipart の中から 1 つぶんのファイルを読む。
