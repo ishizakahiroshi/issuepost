@@ -59,3 +59,12 @@ func TestTriageStaysOutOfReporterViews(t *testing.T) {
 		}
 	}
 }
+
+// 混雑で捨てた知らせ（宛先の無い not_attempted の行）が最後の出来事なら、それを送り直す。
+// 宛先のある行だけを見ると、1 つ前の知らせが届いて「送信済み」に変わり、捨てた返事に気づけない。
+func TestLastNoticeCountsDropped(t *testing.T) {
+	want := `(d.person_ref IS NOT NULL OR (d.result = 'not_attempted' AND d.trigger_type <> 'new_case'))`
+	if !strings.Contains(lastNoticeSQL, want) {
+		t.Errorf("捨てた知らせを数えていない:\n%s", lastNoticeSQL)
+	}
+}

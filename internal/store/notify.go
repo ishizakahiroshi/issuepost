@@ -251,6 +251,7 @@ func (n NotifyState) with(result string, at time.Time) NotifyState {
 }
 
 // LastNotice は、その案件で最後に、報告した側の人へ知らせた出来事。送り直すのに使う。
+// 送る前に捨てたもの（宛先の無い not_attempted の行）も入る。
 // 承認のお願いは数えない（挟まると、届かなかった返事を送り直せなくなる）。
 type LastNotice struct {
 	Trigger   string
@@ -267,7 +268,8 @@ SELECT d.trigger_type, COALESCE(d.trigger_id, 0),
               ELSE (SELECT e.note FROM case_events e WHERE e.id = d.trigger_id AND e.case_id = d.case_id)
          END, '')
   FROM notify_deliveries d
- WHERE d.case_id = ? AND d.person_ref IS NOT NULL AND d.trigger_type <> 'approval_request'
+ WHERE d.case_id = ? AND d.trigger_type <> 'approval_request'
+   AND (d.person_ref IS NOT NULL OR (d.result = 'not_attempted' AND d.trigger_type <> 'new_case'))
  ORDER BY d.id DESC LIMIT 1`
 
 // LastNotice は最後に人へ知らせた出来事を引く。無ければ found=false。
