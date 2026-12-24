@@ -43,6 +43,8 @@
       kindLabel: '種別',
       kindLoadFailed: '種別の一覧を読めませんでした。',
       kindMissing: '種別を選んでください。',
+      categoryMissing: '区分を選んでください。',
+      choose: '選んでください',
       // 種別を受け取った側が付けるアプリの窓。何を書いてよい場所かと、選ばなくてよいことを先に言う
       intakeNote: '不具合・要望・質問など、気づいたことを何でも書いてください。種類の分け方は、受け取った側で決めます。',
       intakeBodyHint: '起きたこと・してほしいこと・聞きたいことなど',
@@ -269,7 +271,7 @@
       errors: {
         network: '台帳へつながりませんでした。通信を確かめてください。',
         timeout: '時間内に応答がありませんでした。',
-        redirected: 'ログインの状態が切れたかもしれません。画面を開き直してから、もう一度試してください。',
+        redirected: 'ログインの状態が切れたかもしれません。この画面は閉じずに、別のタブでログインし直してから、もう一度試してください。',
         bad_response: '台帳の応答を読めませんでした。',
         invalid_request: '送った内容を台帳が受け付けませんでした。',
         invalid_key: 'アプリと台帳の間の認証に失敗しました。アプリの担当者に知らせてください。',
@@ -278,10 +280,11 @@
         ledger_unavailable: '台帳が止まっているか、保存できませんでした。しばらくしてから、もう一度試してください。',
         title_too_long: '「ひとことで」が長すぎます（255 文字まで）。',
         body_too_long: '文が長すぎます。',
-        unknown_kind: '種別が台帳の一覧にありません。画面を開き直してください。',
-        unknown_category: '区分が台帳の一覧にありません。画面を開き直してください。',
-        unknown_status: '状態が台帳の一覧にありません。画面を開き直してください。',
-        unknown_approval_state: '承認の値が台帳の一覧にありません。画面を開き直してください。',
+        // 書きかけは × で閉じても残る。画面ごと開き直すと消えるので、そうは勧めない
+        unknown_kind: '種別が台帳の一覧にありません。この窓を「×」で閉じて、もう一度開いてください。',
+        unknown_category: '区分が台帳の一覧にありません。この窓を「×」で閉じて、もう一度開いてください。',
+        unknown_status: '状態が台帳の一覧にありません。この窓を「×」で閉じて、もう一度開いてください。',
+        unknown_approval_state: '承認の値が台帳の一覧にありません。この窓を「×」で閉じて、もう一度開いてください。',
         hold_without_hold_state: '保留の期限は、承認を保留にするときだけ付けられます。',
         case_changed: 'ほかの人が先に変えました。いまの内容を確かめてから、もう一度操作してください。',
         role_required: 'この操作をする権限がありません。',
@@ -292,7 +295,7 @@
         attachment_store_full: '画像の置き場がいっぱいです。',
         attachments_not_configured: 'この台帳は画像を受け付けない設定です。',
         endpoint_not_allowed: 'この URL は受け取り先に登録できません。',
-        status401: 'ログインの状態を確かめられませんでした。画面を開き直してください。',
+        status401: 'ログインの状態を確かめられませんでした。この画面は閉じずに、別のタブでログインし直してから、もう一度試してください。',
         status403: 'この操作をする権限がありません。',
         status404: '見つかりませんでした。',
         status413: '送ろうとしたものが大きすぎます。',
@@ -626,6 +629,16 @@
   function restorableChoice(value, allowed) {
     if (typeof value !== 'string' || value === '' || !Array.isArray(allowed)) return '';
     return allowed.indexOf(value) >= 0 ? value : '';
+  }
+
+  /** 前に選んでいた値が、いまの一覧から無くなっているか。黙って先頭の値に変えず、選び直してもらうために使う。 */
+  function choiceGone(value, allowed) {
+    return typeof value === 'string' && value !== '' && restorableChoice(value, allowed) === '';
+  }
+
+  /** この人の、まだ送っていない返事があるか。keys は replyDrafts の鍵（[viewerKey, 番号] の JSON）。前にいた人の分は数えない。 */
+  function hasReplyDraft(keys, viewer) {
+    return viewer !== '' && Array.from(keys || []).some(function (key) { return JSON.parse(key)[0] === viewer; });
   }
 
   /** 知らせの結果を言葉にする。台帳が運営側にだけ返す欄なので、無ければ空。withTime なら日時も付ける。 */
@@ -1141,6 +1154,8 @@
     isDraftEmpty: isDraftEmpty,
     draftActionOnClose: draftActionOnClose,
     restorableChoice: restorableChoice,
+    choiceGone: choiceGone,
+    hasReplyDraft: hasReplyDraft,
     notifyStateText: notifyStateText,
     notifyFailedText: notifyFailedText,
     askStateText: askStateText,
@@ -1252,10 +1267,12 @@
         if (!parsed) return { ok: false, status: res.status, code: 'bad_response', data: null, message: '' };
         return { ok: true, status: res.status, code: '', data: data, message: '' };
       }
+      const code = data && typeof data.error === 'string' ? data.error : '';
+      if (STALE_VOCAB.indexOf(code) >= 0) vocabPromise = null;
       return {
         ok: false,
         status: res.status,
-        code: data && typeof data.error === 'string' ? data.error : '',
+        code: code,
         data: null,
         message: data && typeof data.message === 'string' ? data.message : '',
       };
@@ -1267,6 +1284,8 @@
   }
 
   // 語彙は設定から来るので、画面を開いている間 1 回だけ読む。失敗は覚えない（次に開いたとき読み直す）。
+  // 台帳が「一覧に無い値」と断ったら、設定が変わっている。覚えた語彙を捨て、次に開く窓に読み直させる。
+  const STALE_VOCAB = ['unknown_kind', 'unknown_category', 'unknown_status', 'unknown_approval_state'];
   let vocabPromise = null;
   function loadVocab() {
     if (!vocabPromise) {
@@ -1452,7 +1471,17 @@
     notice,
     footer);
     const root = h('div', { class: 'issuepost issuepost-layer' }, h('div', { class: 'issuepost-backdrop' }), dialog);
-    const d = { root: root, dialog: dialog, body: body, notice: notice, footer: footer, closeBtn: closeBtn, opener: opener, busy: false, cleanups: [] };
+    const d = { root: root, dialog: dialog, body: body, notice: notice, footer: footer, closeBtn: closeBtn, opener: opener, busy: false, sending: false, unsaved: null, cleanups: [] };
+
+    // 窓を開いているあいだにページを離れると、書いたものが消える（端末には残さない）。失う物があるときだけ確かめを出す。
+    // 閉じたあとまで受けると、アプリのふつうの画面の移動まで止めてしまう
+    const onLeave = function (e) {
+      if (current !== d || !(d.sending || (d.unsaved && d.unsaved()))) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onLeave);
+    d.cleanups.push(function () { window.removeEventListener('beforeunload', onLeave); });
 
     closeBtn.addEventListener('click', function () { closeDialog(); });
     root.addEventListener('keydown', function (e) { onDialogKeydown(d, e); });
@@ -1756,6 +1785,30 @@
       sendBtn.disabled = !kindsReady || kindSelect.options.length === 0;
     }
 
+    // いまの欄の中身。種別と区分は、一覧が読めていない・選び直していないときは、前に選んでいた値をそのまま持つ
+    function written() {
+      return {
+        owner: viewer,
+        kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
+        category: categorySelect.value || (saved ? saved.category : ''),
+        title: titleInput.value,
+        body: bodyInput.value,
+        feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
+        files: state.files.slice(),
+      };
+    }
+
+    // いまページを離れると失う物があるか。呼ぶ側の初期値のままなら無い。戻した書きかけと、確かめている途中の
+    // 書きかけは、初期値と比べずに「ある」とする
+    let given = { title: '', body: '' };
+    d.unsaved = function () {
+      if (state.sent) return state.failed.some(function (x) { return imageResendable(x.res, vocabNow); });
+      if (checking) return true;
+      const now = written();
+      if (isDraftEmpty(now)) return false;
+      return !!saved || now.files.length > 0 || now.feature !== '' || now.title !== given.title || now.body !== given.body;
+    };
+
     /** 欄を使えるようにする。draft があれば戻し、無ければ呼ぶ側の初期値を入れる。 */
     function startWriting(draft) {
       checking = false;
@@ -1771,6 +1824,7 @@
         // 書きかけを上書きしない。人が書いた文を、呼ぶ側の値で消さない。
         if (typeof o.title === 'string') titleInput.value = o.title.slice(0, TITLE_MAX);
         if (typeof o.body === 'string') bodyInput.value = o.body;
+        given = { title: titleInput.value, body: bodyInput.value };
       }
       if (vocabNow) fillChoices(vocabNow);
       refreshControls();
@@ -1833,16 +1887,7 @@
         return;
       }
       if (draftActionOnClose(d.closeReason, state.sent) === 'discard') return; // 戻した分は、もう取り出してある
-      const draft = {
-        owner: viewer,
-        // 種別の一覧が読めていないときは、前に選んでいた種別をそのまま持つ
-        kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
-        category: categorySelect.value || (saved ? saved.category : ''),
-        title: titleInput.value,
-        body: bodyInput.value,
-        feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
-        files: state.files.slice(),
-      };
+      const draft = written();
       if (isDraftEmpty(draft)) return;
       // だれが書いたかをまだ読めていなければ、いま（閉じるとき）もう 1 回読んで決める
       const name = function (ready) { return ready.then(viewerKey, function () { return ''; }); };
@@ -2016,6 +2061,11 @@
         return;
       }
       titleInput.removeAttribute('aria-invalid');
+      if (!categoryField.hidden && !categorySelect.value) {
+        showMsg(formMsg, t.categoryMissing, 'error');
+        categorySelect.focus();
+        return;
+      }
 
       const payload = buildCasePayload(
         { kind: kind, title: title, body: bodyInput.value, category: categorySelect.value },
@@ -2027,6 +2077,15 @@
           url: typeof o.url === 'string' ? o.url : String(location.href).split(/[?#]/)[0],
         });
 
+      d.sending = true;
+      try {
+        await sendReport(payload);
+      } finally {
+        d.sending = false;
+      }
+    }
+
+    async function sendReport(payload) {
       lockControls(d, true);
       showMsg(formMsg, t.sending);
       const res = await api('POST', '/v1/cases', { json: payload });
@@ -2068,6 +2127,7 @@
     async function resendImages(number) {
       if (d.busy) return;
       lockControls(d, true);
+      d.sending = true;
       let shown = false;
       try {
         let items = state.failed.filter(function (x) { return imageResendable(x.res, vocabNow); });
@@ -2087,6 +2147,7 @@
         state.failed = others.concat(await sendImages(number, items));
         shown = true;
       } finally {
+        d.sending = false;
         lockControls(d, false);
       }
       if (shown) showDone(number);
@@ -2138,14 +2199,25 @@
         if (intake && (!k || k.id !== intake)) return;
         if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
       });
-      const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
+      const kindIds = Array.prototype.map.call(kindSelect.options, function (op) { return op.value; });
+      const wanted = restorableChoice(saved && saved.kind, kindIds);
       if (wanted) kindSelect.value = wanted;
+      // 前に選んだ種別が一覧から無くなっていたら、黙って先頭の種別で送らず、選び直してもらう
+      else if (!intake && kindIds.length > 0 && choiceGone(saved && saved.kind, kindIds)) askAgain(kindSelect);
       const categories = vocabChoices(vocab.categories);
       categorySelect.textContent = '';
       categories.forEach(function (v) { categorySelect.appendChild(h('option', { value: v.id, text: v.label })); });
-      const wantedCategory = restorableChoice(!intake && saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
+      const categoryIds = categories.map(function (v) { return v.id; });
+      const wantedCategory = restorableChoice(!intake && saved && saved.category ? saved.category : o.category, categoryIds);
       if (wantedCategory) categorySelect.value = wantedCategory;
+      else if (!intake && categories.length > 0 && choiceGone(saved && saved.category, categoryIds)) askAgain(categorySelect);
       categoryField.hidden = intake !== '' || categories.length === 0;
+    }
+
+    /** 選んでいない姿にする（空の選択肢を先頭に足して選ぶ）。 */
+    function askAgain(select) {
+      select.insertBefore(h('option', { value: '', text: t.choose }), select.firstChild);
+      select.value = '';
     }
 
     // 語彙（種別・状態の言葉）と、同じ画面の案件と、見ている人を並べて読む。
@@ -2336,6 +2408,17 @@
     function sayDetail(number, lines, kind) {
       if (detailOpen(number)) showMsg(detailMsg, lines, kind);
     }
+
+    /** 案件を書き換える。応答が来るまでは「送っている最中」とする（保存のあとの待ちは入れない）。 */
+    async function patchCase(number, body) {
+      d.sending = true;
+      try {
+        return await api('PATCH', casePath(number), { json: buildPatchBody(body) });
+      } finally {
+        d.sending = false;
+      }
+    }
+    d.unsaved = function () { return hasReplyDraft(replyDrafts.keys(), viewerKey(view.me)); };
     add(d.footer, button(t.close, { onclick: function () { closeDialog(); } }));
 
     function setFilter(mine) {
@@ -2490,7 +2573,7 @@
 
     async function decideKind(c, kind) {
       lockControls(d, true);
-      const res = await api('PATCH', casePath(c.number), { json: buildPatchBody({ kind: kind, expected: { kind: c.kind } }) });
+      const res = await patchCase(c.number, { kind: kind, expected: { kind: c.kind } });
       if (!res.ok && res.code === 'case_changed') {
         await showRowConflict(c.number);
         return;
@@ -2745,7 +2828,7 @@
     async function resend(number, what, okText, failText) {
       lockControls(d, true);
       try {
-        const res = await api('PATCH', casePath(number), { json: buildPatchBody(what) });
+        const res = await patchCase(number, what);
         if (!res.ok) {
           sayDetail(number, [failText, errorMessage(res, t)], 'error');
           return;
@@ -2770,7 +2853,7 @@
 
       /** 台帳へ送る。画面に出ている値を添えて、開いたあとにほかの人が変えていたら断らせる。 */
       function sendPatch(changes) {
-        return api('PATCH', casePath(c.number), { json: buildPatchBody(Object.assign({}, changes, { expected: expectedFor(c, changes) })) });
+        return patchCase(c.number, Object.assign({}, changes, { expected: expectedFor(c, changes) }));
       }
 
       /**

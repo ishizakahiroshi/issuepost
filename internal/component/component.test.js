@@ -559,6 +559,33 @@ test('restorableChoice は今の選択肢にある値だけを戻す', () => {
   assert.equal(c.restorableChoice('bug', null), '');
 });
 
+test('choiceGone は、前に選んだ値が一覧から無くなったときだけ', () => {
+  assert.equal(c.choiceGone('request', ['bug', 'question']), true);
+  assert.equal(c.choiceGone('bug', ['bug', 'question']), false);
+  // 選んでいなかったものは、選び直させない
+  for (const none of ['', undefined, null]) assert.equal(c.choiceGone(none, ['bug']), false);
+});
+
+test('hasReplyDraft は、いま見ている人の分だけを数える', () => {
+  const a = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  const b = c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' });
+  const keys = new Map([[JSON.stringify([a, 'app_one-1']), '書きかけ']]).keys();
+  assert.equal(c.hasReplyDraft(keys, b), false);
+  assert.equal(c.hasReplyDraft([JSON.stringify([a, 'app_one-1'])], a), true);
+  assert.equal(c.hasReplyDraft([JSON.stringify(['', 'app_one-1'])], ''), false);
+  assert.equal(c.hasReplyDraft([], a), false);
+});
+
+test('失敗の文は、書きかけの消える操作（画面の開き直し）を勧めない', () => {
+  const walk = (obj, path) => Object.keys(obj).forEach((key) => {
+    if (typeof obj[key] === 'object') walk(obj[key], path + key + '.');
+    else assert.ok(!obj[key].includes('画面を開き直'), path + key + ': ' + obj[key]);
+  });
+  walk(t, '');
+  for (const code of ['unknown_kind', 'unknown_category', 'unknown_status', 'unknown_approval_state']) assert.ok(t.errors[code].includes('×'), code);
+  for (const code of ['redirected', 'status401']) assert.ok(t.errors[code].includes('別のタブでログイン'), code);
+});
+
 test('notifyFailedText は notify_failed が 1 以上のときだけ 1 行を返す', () => {
   assert.equal(c.notifyFailedText({ notify_failed: 2 }, t), 'この案件の知らせを送れなかったことがあります（2 件）');
   assert.equal(c.notifyFailedText({ notify_failed: 1 }, t), 'この案件の知らせを送れなかったことがあります（1 件）');
