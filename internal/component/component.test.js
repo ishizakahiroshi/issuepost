@@ -763,6 +763,18 @@ test('続きが残っているあいだは「ありません」と言い切ら�
   }
 });
 
+test('unreadOutside は、表に出していない未読を新しい番号から並べる', () => {
+  const rows = [{ number: 'app_one-15', assignee_ref: 'u-3001' }, { number: 'app_one-14' }, { number: 'app_one-9', assignee_ref: 'u-3001' }];
+  const unread = new Set(['app_one-2', 'app_one-15', 'app_one-14', 'app_one-10']);
+  assert.deepEqual(c.unreadOutside(unread, rows), ['app_one-10', 'app_one-2']);
+  // 担当で絞って隠れた未読も「出ていない未読」に入る（読み込んだ案件ではなく、表に出している案件と比べる）
+  const shown = rows.filter((x) => c.passAssignee(x, '@me', 'u-3001'));
+  assert.deepEqual(c.unreadOutside(unread, shown), ['app_one-14', 'app_one-10', 'app_one-2']);
+  assert.deepEqual(c.unreadOutside(unread, []), ['app_one-15', 'app_one-14', 'app_one-10', 'app_one-2']);
+  assert.deepEqual(c.unreadOutside(new Set(), rows), []);
+  assert.deepEqual(c.unreadOutside(null, null), []);
+});
+
 test('届いたかどうか分からない失敗を、送れなかったことと分ける', () => {
   // 通信が途中で切れたとき（network）も、台帳には保存されていることがある
   for (const code of ['network', 'timeout', 'bad_response', 'ledger_timeout', 'ledger_unreachable']) {

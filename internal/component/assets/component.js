@@ -123,6 +123,11 @@
       // 終わった案件をたたんだ 1 行。{labels} は語彙の終わりの状態の名前を「・」でつないだもの
       closedFold: '{labels}（{n} 件）',
       closedFallback: '終わったもの',
+      // たたんだ中と、表に出ていない案件の未読。入口の数と画面の印が合わない理由を見せる
+      closedUnread: '未読 {n} 件',
+      unreadOutside: 'この一覧に出ていない未読:',
+      unreadOutsideOpen: '{number} を開く（未読）',
+      unreadOutsideMore: 'ほか {n} 件',
       colTitle: '件名',
       colReporter: '報告した人',
       colCreatedDate: '受け付けた日',
@@ -322,6 +327,7 @@
   const REQUEST_TIMEOUT_MS = 20000;
   const UPLOAD_TIMEOUT_MS = 60000;
   const SAME_SCREEN_MAX = 10; // 窓の上に並べる「同じ画面の案件」の上限
+  const UNREAD_OUTSIDE_MAX = 10; // 一覧の上に並べる「出ていない未読」の上限
 
   const hasOwn = function (obj, key) {
     return obj !== null && obj !== undefined && Object.prototype.hasOwnProperty.call(obj, key);
@@ -984,6 +990,19 @@
     return { open: open, closed: closed };
   }
 
+  /**
+   * 未読の番号のうち、いま表に出していないもの。新しい番号から並べる。
+   * shown は、絞り込みを通って表に出ている案件（たたんだ分も入る）。読み込んだ案件ではない（絞って隠れた分が抜ける）。
+   */
+  function unreadOutside(numbers, shown) {
+    const inTable = {};
+    (shown || []).forEach(function (c) { if (c) inTable[c.number] = true; });
+    const seq = function (number) { return Number((/(\d+)$/.exec(number) || [])[1]) || 0; };
+    return Array.from(numbers || [])
+      .filter(function (n) { return typeof n === 'string' && n !== '' && !hasOwn(inTable, n); })
+      .sort(function (a, b) { return seq(b) - seq(a); });
+  }
+
   /** 一覧に出すものが無いときの文。kind は open（まだのもの）・mine（自分の報告）・list。more は続きが残っているか。 */
   function emptyListText(kind, more, t) {
     if (kind === 'open') return more ? t.openEmptyMore : t.openEmpty;
@@ -1186,6 +1205,7 @@
     isOpenStatus: isOpenStatus,
     splitByOpen: splitByOpen,
     emptyListText: emptyListText,
+    unreadOutside: unreadOutside,
     closedFoldLabel: closedFoldLabel,
     daysSince: daysSince,
     agoInfo: agoInfo,
@@ -2325,6 +2345,7 @@
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
       started: false, // 一覧を 1 回でも読みに行ったか
+      gone: new Set(), // 未読にあるのに、開くと「無い」と答えられた番号（読める範囲が変わった案件）
     };
 
     const filterAll = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'true', text: t.filterAll });
@@ -2382,6 +2403,7 @@
         h('th', { scope: 'col', class: 'issuepost-col-status', text: t.colStatus }),
         notifyTh)),
       rows);
+    const outside = h('div', { class: 'issuepost-outside', hidden: true });
     const moreBtn = button(t.loadMore, { small: true });
     moreBtn.hidden = true;
     const listMsg = messageArea();
@@ -2390,6 +2412,7 @@
         h('div', { class: 'issuepost-segs', role: 'group', 'aria-label': t.filterLabel }, filterAll, filterMine),
         filterBoxes.map(function (x) { return x.box; }),
         h('label', { class: 'issuepost-filter', for: assigneeId }, h('span', { text: t.assigneeFilterLabel + ':' }), assigneeSel)),
+      outside,
       h('div', { class: 'issuepost-table-wrap' }, table),
       h('div', { class: 'issuepost-more' }, moreBtn));
     const detailView = h('div', { class: 'issuepost-detailview', hidden: true });
@@ -2448,13 +2471,51 @@
       assigneeSel.value = view.assignee;
     }
 
+    /** 一覧を描き直す。行や「出ていない未読」の上にあったフォーカスは、描き直したあとの同じ所へ戻す。 */
     function renderRows() {
+      const spot = focusSpot();
+      drawRows();
+      const back = spot && focusLost(d) ? listView.querySelector(spot) : null;
+      if (back) back.focus({ preventScroll: true });
+    }
+
+    function focusSpot() {
+      const a = document.activeElement;
+      if (!a || !(rows.contains(a) || outside.contains(a))) return '';
+      if (a.classList.contains('issuepost-fold-btn')) return '.issuepost-fold-btn';
+      const at = a.closest('[data-number]');
+      if (!at) return '';
+      const number = '[data-number="' + cssEscape(at.getAttribute('data-number')) + '"]';
+      if (at === a) return 'button' + number;
+      return 'tr' + number + (a.tagName === 'SELECT' ? ' select' : ' .issuepost-btn');
+    }
+
+    /** 表に出ていない未読を、番号のボタンで並べる。最初の一覧を読み終えるまでは、どれが出ていないか分からないので出さない。 */
+    function drawOutside(shown) {
+      outside.textContent = '';
+      const numbers = view.loaded ? unreadOutside(view.unread, shown).filter(function (n) { return !view.gone.has(n); }) : [];
+      outside.hidden = numbers.length === 0;
+      if (numbers.length === 0) return;
+      const rest = numbers.length - UNREAD_OUTSIDE_MAX;
+      add(outside, [
+        h('span', { class: 'issuepost-unread', text: t.unreadOutside }),
+        numbers.slice(0, UNREAD_OUTSIDE_MAX).map(function (n) {
+          const b = button(n, { small: true, label: fmt(t.unreadOutsideOpen, { number: n }), onclick: function () { guard(openDetail(n)); } });
+          b.setAttribute('data-number', n);
+          return b;
+        }),
+        rest > 0 ? h('span', { class: 'issuepost-who', text: fmt(t.unreadOutsideMore, { n: rest }) }) : null,
+      ]);
+    }
+
+    function drawRows() {
       rows.textContent = '';
       renderAssigneeOptions();
       const person = view.me && view.me.person;
       const shown = view.cases.filter(function (c) {
         return (!view.mine || isMine(c, person)) && passAssignee(c, view.assignee, person);
       });
+      drawOutside(shown);
       if (view.loaded && shown.length === 0) {
         rows.appendChild(emptyRow(emptyListText(view.mine ? 'mine' : 'list', !!view.cursor, t)));
         moreBtn.hidden = !view.cursor;
@@ -2464,6 +2525,7 @@
       if (view.loaded && parts.open.length === 0) rows.appendChild(emptyRow(emptyListText('open', !!view.cursor, t)));
       parts.open.forEach(function (c) { rows.appendChild(caseRow(c, true)); });
       if (parts.closed.length > 0) {
+        const hiddenUnread = view.showClosed ? 0 : parts.closed.filter(function (c) { return view.unread.has(c.number); }).length;
         const toggle = h('button', {
           type: 'button',
           class: 'issuepost-fold-btn',
@@ -2471,7 +2533,8 @@
           onclick: function () { view.showClosed = !view.showClosed; renderRows(); },
         },
         h('span', { class: 'issuepost-fold-mark', 'aria-hidden': 'true', text: view.showClosed ? '▾' : '▸' }),
-        h('span', { text: closedFoldLabel(view.vocab, parts.closed.length, t) }));
+        h('span', { text: closedFoldLabel(view.vocab, parts.closed.length, t) }),
+        hiddenUnread > 0 ? h('span', { class: 'issuepost-unread', text: fmt(t.closedUnread, { n: hiddenUnread }) }) : null);
         rows.appendChild(h('tr', { class: 'issuepost-fold' }, h('td', { colspan: columnCount() }, toggle)));
         if (view.showClosed) parts.closed.forEach(function (c) { rows.appendChild(caseRow(c, false)); });
       }
@@ -2672,6 +2735,7 @@
       const stale = function () { return !detailOpen(number); };
       if (stale()) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
+        if (res.status === 404) view.gone.add(number); // 押しても開けない番号を、一覧に並べ続けない
         if (generation === view.detailGeneration) showMsg(detailMsg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
         return;
       }
@@ -2683,7 +2747,9 @@
       }
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
-        if (r.ok) view.unread.delete(number);
+        if (!r.ok) return;
+        view.unread.delete(number);
+        if (current === d && !listView.hidden && !d.busy) renderRows();
       }));
     }
 
@@ -3068,6 +3134,7 @@
         view.picked = {};
         view.people = { names: {}, off: false };
         view.unread = new Set();
+        view.gone = new Set();
       }
       if (all[2] && Array.isArray(all[2].numbers)) view.unread = new Set(all[2].numbers);
       filterMine.disabled = !(view.me && view.me.person);
