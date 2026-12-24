@@ -497,6 +497,41 @@ test('draftKey は画面 ID ごとに書きかけを分ける', () => {
   assert.notEqual(c.draftKey(''), c.draftKey('monthly-sheet'));
 });
 
+test('viewerKey は人と顧客の組で見分け、人が分からなければ空', () => {
+  const key = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  assert.equal(key, c.viewerKey({ person: 'u-1001', tenant: 'tenant_a', roles: ['operate'] }));
+  assert.notEqual(key, c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' }));
+  // 同じ識別子でも、顧客が違えば別の人かもしれない
+  assert.notEqual(key, c.viewerKey({ person: 'u-1001', tenant: 'tenant_b' }));
+  assert.notEqual(key, c.viewerKey({ person: 'u-1001' }));
+  assert.notEqual(c.viewerKey({ person: 'a', tenant: 'b,c' }), c.viewerKey({ person: 'a,b', tenant: 'c' }));
+  for (const none of [null, undefined, {}, { person: '' }, { person: 1 }, { tenant: 'tenant_a' }]) assert.equal(c.viewerKey(none), '');
+});
+
+test('書きかけは書いた本人にだけ戻し、別の人の分もだれのか分からない分も捨てない', () => {
+  const a = { owner: 'A', title: 'a' };
+  const b = { owner: 'B', title: 'b' };
+  const x = { owner: '', title: 'x' };
+  let list = c.putDraft(undefined, a);
+  assert.deepEqual(c.pickDraft(list, 'A'), { own: a, doubtful: null });
+  // 別の人には出さない。元の人が戻れば出る
+  assert.deepEqual(c.pickDraft(list, 'B'), { own: null, doubtful: null });
+  list = c.putDraft(list, b);
+  assert.deepEqual(c.pickDraft(list, 'A').own, a);
+  assert.deepEqual(c.pickDraft(list, 'B').own, b);
+  // 同じ人の分は新しいほうに置きかわる
+  const a2 = { owner: 'A', title: 'a2' };
+  list = c.putDraft(list, a2);
+  assert.equal(list.length, 2);
+  assert.equal(c.pickDraft(list, 'A').own, a2);
+  // だれのか分からない分は、置きかえも、本人の分としても扱わない
+  list = c.putDraft(c.putDraft(list, x), { owner: '', title: 'y' });
+  assert.equal(list.length, 4);
+  assert.deepEqual(c.pickDraft([x], 'A'), { own: null, doubtful: x });
+  assert.deepEqual(c.pickDraft([x, a], ''), { own: null, doubtful: x });
+  assert.deepEqual(c.pickDraft([], 'A'), { own: null, doubtful: null });
+});
+
 test('isDraftEmpty は書いた文・機能・画像のどれも無いときだけ空', () => {
   assert.equal(c.isDraftEmpty(null), true);
   assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '  ', feature: '', files: [] }), true);

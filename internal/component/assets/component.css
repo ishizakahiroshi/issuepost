@@ -415,6 +415,14 @@
   margin-top: 8px;
 }
 
+.issuepost .issuepost-msg .issuepost-inline .issuepost-btn {
+  margin-top: 0;
+}
+
+.issuepost .issuepost-msg .issuepost-inline {
+  margin-top: 8px;
+}
+
 .issuepost .issuepost-msg-error {
   border-color: var(--ip-danger);
   color: var(--ip-danger);
@@ -446,8 +454,8 @@
   color: var(--ip-text);
 }
 
-/* 書きかけを戻したことの知らせ（窓の一番上） */
-.issuepost .issuepost-draft-note,
+/* 書きかけについての知らせ（窓の一番上） */
+.issuepost .issuepost-draft-note .issuepost-msg,
 .issuepost .issuepost-intake-note {
   margin: 0 0 12px;
 }

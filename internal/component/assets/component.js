@@ -81,6 +81,14 @@
       sameFailed: '「同じです」を記録できませんでした。',
 
       draftRestored: '前に書きかけた内容を戻しました。「やめる」を押すと消えます。',
+      // 書きかけは、書いた人にだけ戻す。確かめ終わるまでは欄を止めておく
+      draftChecking: '前に書きかけた内容を確かめています…',
+      draftCheckFailed: '前に書きかけた内容があります。だれが見ているかを確かめられなかったので、まだ戻していません。',
+      draftCheckKept: '「×」で閉じると残ります。「やめる」を押すと消えます。',
+      draftDoubtful: '前に書きかけた内容があります。だれが書いたか確かめられませんでした。',
+      draftMine: '自分が書いたので戻す',
+      draftDrop: '捨てる',
+      draftNew: '残したまま新しく書く',
       sendFailed: '送れませんでした。',
       sendUnknown: '台帳から番号を受け取れませんでした。受け付けられたかどうか分からないため、受け付けたとは扱いません。一覧で確かめてから、必要ならもう一度送ってください。',
       textKept: '書いた内容はこの窓に残っています。',
@@ -551,14 +559,39 @@
     return {};
   }
 
+  /**
+   * 見ている人を見分ける鍵。人と顧客の組。同じ識別子が、顧客をまたいで別の人を指すことがある。
+   * 人が分からなければ空。空どうしを同じ人とみなさないこと。
+   */
+  function viewerKey(me) {
+    const person = me && typeof me.person === 'string' ? me.person : '';
+    if (person === '') return '';
+    return JSON.stringify([person, typeof me.tenant === 'string' ? me.tenant : '']);
+  }
+
   // ---- 書きかけ（下書き） ----
-  // 窓を閉じても書いた文と画像を失わないよう、画面ごとにページの記憶の中だけで持つ。
-  // 消すのは、案件が受け付けられたときと、本人が「やめる」を押したときだけ。
+  // 窓を閉じても書いた文と画像を失わないよう、画面と書いた人ごとに、ページの記憶の中だけで持つ。
+  // **戻すのは書いた本人にだけ。**ページを読み直さずに人が替わるアプリでも、前の人の文と画像を次の人に出さない。
+  // 消すのは、案件が受け付けられたときと、本人が「やめる」を押したときだけ。人が違っても消さず、本人が戻れば出す。
   // ブラウザの保存領域には書かない（画像と本文を端末に残さない・送ったことにもしない）。
 
   /** 書きかけを分ける鍵。画面 ID ごと。画面 ID が無い窓どうしは 1 つを分け合う。 */
   function draftKey(screenId) {
     return 'screen:' + (typeof screenId === 'string' ? screenId : '');
+  }
+
+  /** 書きかけを足す。同じ人の前の分は置きかえる。だれのか分からない分（owner が空）は、置きかえずに並べる。 */
+  function putDraft(list, draft) {
+    return (list || []).filter(function (x) { return draft.owner === '' || x.owner !== draft.owner; }).concat([draft]);
+  }
+
+  /** 見ている人に戻してよい書きかけ（own）と、だれのか分からない書きかけ（doubtful）。別の人の分はどちらにも入れない。 */
+  function pickDraft(list, viewer) {
+    const last = function (owner) {
+      const hit = (list || []).filter(function (x) { return x.owner === owner; });
+      return hit.length > 0 ? hit[hit.length - 1] : null;
+    };
+    return { own: viewer ? last(viewer) : null, doubtful: last('') };
   }
 
   /** 持っておく値が無い書きかけか。種別は最初から選ばれているので数えない。 */
@@ -1049,7 +1082,10 @@
     buildPatchBody: buildPatchBody,
     expectedFor: expectedFor,
     buildPeopleBody: buildPeopleBody,
+    viewerKey: viewerKey,
     draftKey: draftKey,
+    putDraft: putDraft,
+    pickDraft: pickDraft,
     isDraftEmpty: isDraftEmpty,
     draftActionOnClose: draftActionOnClose,
     restorableChoice: restorableChoice,
@@ -1304,8 +1340,28 @@
   // ---------------------------------------------------------------------------
   const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
   let current = null;
-  // 書きかけ。鍵は draftKey(画面 ID)。ページの記憶の中だけに持つ
+  // 書きかけ。鍵は draftKey(画面 ID)、値は書いた人ごとの書きかけの並び。ページの記憶の中だけに持つ
   const drafts = new Map();
+  function draftsOn(key) { return drafts.get(key) || []; }
+
+  /** 書きかけを取り出す（戻した・捨てた）。戻した窓が閉じるときに、いまの中身で入れ直す。 */
+  function takeDraft(key, draft) {
+    const rest = draftsOn(key).filter(function (x) { return x !== draft; });
+    if (rest.length > 0) drafts.set(key, rest);
+    else drafts.delete(key);
+  }
+
+  /** 書きかけを持っておく。書いた人がまだ分からなければ owner は空のまま入れ、who が答えたら決める。 */
+  function keepDraft(key, draft, who) {
+    drafts.set(key, putDraft(draftsOn(key), draft));
+    if (draft.owner !== '') return;
+    draft.ready = who.then(function (owner) {
+      if (!owner || draftsOn(key).indexOf(draft) < 0) return;
+      takeDraft(key, draft);
+      draft.owner = owner;
+      drafts.set(key, putDraft(draftsOn(key), draft));
+    });
+  }
   // 運営側の、まだ送っていない返事。鍵は人と案件の番号。一覧へ戻っても窓を閉じても残し、送れたら捨てる
   const replyDrafts = new Map();
 
@@ -1541,10 +1597,22 @@
     const features = Array.isArray(o.featureIds)
       ? o.featureIds.filter(function (f) { return f && typeof f.id === 'string' && f.id !== ''; })
       : [];
-    // 同じ画面で書きかけがあれば戻す
+    // 見ている人。窓を開くたびに 1 回だけ読み、書きかけの持ち主と「自分の報告」の両方に使う
+    let viewer = '';
+    function readMe() {
+      const ready = loadMe();
+      ready.then(function (me) { viewer = viewerKey(me); }, function () { /* 使う側が理由を出す */ });
+      return ready;
+    }
+    let meReady = readMe();
+    // 同じ画面の書きかけ。だれが見ているかを確かめるまでは戻さず、欄も止めておく（checking）
     const key = draftKey(o.screenId);
-    const saved = drafts.get(key) || null;
-    if (saved) state.files = saved.files.slice();
+    let saved = null; // この窓に戻した書きかけ
+    let checking = draftsOn(key).length > 0;
+    let checkFailed = false;
+    let vocabNow = null;
+    /** いま画像を受けないか。確かめているあいだに受けると、戻す画像と入れ替わって消える。 */
+    function imagesClosed() { return d.busy || state.sent || checking; }
 
     // 同じ画面の、まだ終わっていない案件
     const sameHeadingId = uid('same');
@@ -1600,8 +1668,8 @@
       imageMsg);
 
     const formMsg = messageArea();
+    const draftMsg = messageArea(); // 書きかけについての知らせ。送った結果とは分ける
     const form = h('div', { class: 'issuepost-form' },
-      saved ? h('p', { class: 'issuepost-note issuepost-draft-note', text: t.draftRestored }) : null,
       intakeNote,
       kindField,
       categoryField,
@@ -1619,27 +1687,97 @@
       },
     });
 
-    add(d.body, [same, form]);
+    add(d.body, [h('div', { class: 'issuepost-draft-note' }, draftMsg), same, form]);
     add(d.notice, formMsg);
     add(d.footer, [cancelBtn, sendBtn]);
 
-    if (saved) {
-      titleInput.value = typeof saved.title === 'string' ? saved.title : '';
-      bodyInput.value = typeof saved.body === 'string' ? saved.body : '';
-      if (featureSelect) featureSelect.value = restorableChoice(saved.feature, features.map(function (f) { return f.id; }));
-    } else {
-      // 書きかけが無いときだけ、呼ぶ側が渡した初期値を入れる（例: エラーの表示から開いたときの番号）。
-      // 書きかけを上書きしない。人が書いた文を、呼ぶ側の値で消さない。
-      if (typeof o.title === 'string') titleInput.value = o.title.slice(0, TITLE_MAX);
-      if (typeof o.body === 'string') bodyInput.value = o.body;
+    /** 書ける・送れるを決めるのはここだけ。確かめが済み、種別の一覧が読めたら送れる。 */
+    function refreshControls() {
+      const kindsReady = !!vocabNow && !checking;
+      [titleInput, bodyInput, categorySelect, featureSelect, dropBtn, captureBtn].forEach(function (el) { if (el) el.disabled = checking; });
+      kindSelect.disabled = !kindsReady;
+      sendBtn.disabled = !kindsReady || kindSelect.options.length === 0;
+    }
+
+    /** 欄を使えるようにする。draft があれば戻し、無ければ呼ぶ側の初期値を入れる。 */
+    function startWriting(draft) {
+      checking = false;
+      saved = draft;
+      if (draft) {
+        takeDraft(key, draft);
+        state.files = draft.files.slice();
+        titleInput.value = typeof draft.title === 'string' ? draft.title : '';
+        bodyInput.value = typeof draft.body === 'string' ? draft.body : '';
+        if (featureSelect) featureSelect.value = restorableChoice(draft.feature, features.map(function (f) { return f.id; }));
+      } else {
+        // 書きかけが無いときだけ、呼ぶ側が渡した初期値を入れる（例: エラーの表示から開いたときの番号）。
+        // 書きかけを上書きしない。人が書いた文を、呼ぶ側の値で消さない。
+        if (typeof o.title === 'string') titleInput.value = o.title.slice(0, TITLE_MAX);
+        if (typeof o.body === 'string') bodyInput.value = o.body;
+      }
+      if (vocabNow) fillChoices(vocabNow);
+      refreshControls();
+      if (state.files.length > 0) renderThumbs();
+      else renderLimits();
+      showMsg(draftMsg, draft ? t.draftRestored : '');
+      if (focusLost(d)) titleInput.focus();
+    }
+
+    /** 書きかけがある窓の始め方。見ている人を読み、本人の分なら戻す。だれのか分からない分は、中身を見せずに聞く。 */
+    async function checkDrafts() {
+      checkFailed = false;
+      showMsg(draftMsg, t.draftChecking);
+      if (focusLost(d)) d.dialog.focus();
+      try {
+        await meReady;
+        // 閉じたばかりの窓の持ち主を、まだ読んでいるところなら待つ
+        await Promise.all(draftsOn(key).map(function (x) { return x.ready; }));
+      } catch (err) {
+        if (current !== d) return;
+        checkFailed = true;
+        showMsg(draftMsg, [t.draftCheckFailed, errorMessage(err, t), t.draftCheckKept], 'error');
+        draftMsg.appendChild(button(t.retry, {
+          small: true,
+          onclick: function () {
+            meReady = readMe();
+            guard(checkDrafts());
+          },
+        }));
+        return;
+      }
+      if (current === d) chooseDraft();
+    }
+
+    function chooseDraft() {
+      const found = pickDraft(draftsOn(key), viewer);
+      if (found.own || !found.doubtful) {
+        startWriting(found.own);
+        return;
+      }
+      showMsg(draftMsg, t.draftDoubtful);
+      draftMsg.appendChild(h('div', { class: 'issuepost-inline' },
+        button(t.draftMine, { small: true, onclick: function () { startWriting(found.doubtful); } }),
+        button(t.draftDrop, {
+          small: true,
+          onclick: function () {
+            takeDraft(key, found.doubtful);
+            chooseDraft();
+          },
+        }),
+        button(t.draftNew, { small: true, onclick: function () { startWriting(null); } })));
+      if (focusLost(d)) d.dialog.focus();
     }
 
     d.cleanups.push(function () {
-      if (draftActionOnClose(d.closeReason, state.sent) === 'discard') {
-        drafts.delete(key);
+      if (checking) {
+        // 確かめ終わる前に閉じた。前の書きかけはそのまま残す（空の欄で上書きしない）。
+        // 確かめられずに「やめる」を押したときだけ、画面に書いたとおり捨てる
+        if (checkFailed && d.closeReason === 'cancel') drafts.delete(key);
         return;
       }
+      if (draftActionOnClose(d.closeReason, state.sent) === 'discard') return; // 戻した分は、もう取り出してある
       const draft = {
+        owner: viewer,
         // 種別の一覧が読めていないときは、前に選んでいた種別をそのまま持つ
         kind: kindSelect.disabled || !kindSelect.value ? (saved ? saved.kind : '') : kindSelect.value,
         category: categorySelect.value || (saved ? saved.category : ''),
@@ -1648,8 +1786,10 @@
         feature: featureSelect ? featureSelect.value : (saved ? saved.feature : ''),
         files: state.files.slice(),
       };
-      if (isDraftEmpty(draft)) drafts.delete(key);
-      else drafts.set(key, draft);
+      if (isDraftEmpty(draft)) return;
+      // だれが書いたかをまだ読めていなければ、いま（閉じるとき）もう 1 回読んで決める
+      const name = function (ready) { return ready.then(viewerKey, function () { return ''; }); };
+      keepDraft(key, draft, viewer ? null : Promise.all([name(meReady), name(loadMe())]).then(function (r) { return r[0] || r[1]; }));
     });
 
     function renderLimits() {
@@ -1692,7 +1832,7 @@
     }
 
     function addFiles(list) {
-      if (d.busy || state.sent) return;
+      if (imagesClosed()) return;
       const res = checkImages(list, state.files.length, limits);
       res.accepted.forEach(function (f) { state.files.push(f); });
       if (res.accepted.length > 0) renderThumbs();
@@ -1727,7 +1867,7 @@
 
     // 貼り付け: 窓のどこを選んでいても画像が付く。文字の欄への文字の貼り付けはそのまま通す。
     const onPaste = function (e) {
-      if (current !== d || d.busy || state.sent) return;
+      if (current !== d || imagesClosed()) return;
       const target = e.target;
       const inside = target === document.body || target === document.documentElement || target === document || d.root.contains(target);
       if (!inside) return;
@@ -1751,14 +1891,14 @@
     d.root.addEventListener('dragenter', function (e) {
       if (!carriesFiles(e)) return;
       e.preventDefault();
-      if (d.busy || state.sent) return;
+      if (imagesClosed()) return;
       dragDepth += 1;
       d.dialog.classList.add('issuepost-dragging');
     });
     d.root.addEventListener('dragover', function (e) {
       if (!carriesFiles(e)) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = d.busy || state.sent ? 'none' : 'copy';
+      e.dataTransfer.dropEffect = imagesClosed() ? 'none' : 'copy';
     });
     d.root.addEventListener('dragleave', function (e) {
       if (!carriesFiles(e)) return;
@@ -1778,7 +1918,7 @@
       captureBtn.addEventListener('click', function () { guard(capture()); });
     }
     async function capture() {
-      if (d.busy || state.sent) return;
+      if (imagesClosed()) return;
       if (state.files.length >= limits.maxFiles) {
         showMsg(imageMsg, fmt(t.rejectCount, { n: 1, max: limits.maxFiles }), 'error');
         return;
@@ -1803,7 +1943,7 @@
     // 送る
     sendBtn.addEventListener('click', function () { guard(submit()); });
     async function submit() {
-      if (d.busy || state.sent) return;
+      if (d.busy || state.sent || checking) return;
       showMsg(formMsg, '');
       const kind = kindSelect.value;
       const title = titleInput.value.trim();
@@ -1843,9 +1983,8 @@
         return;
       }
 
-      // 案件は受け付けられた。書きかけはここで捨てる（残すと、同じことを 2 件送らせることになる）
+      // 案件は受け付けられた。閉じても書きかけに残さない（残すと、同じことを 2 件送らせることになる）
       state.sent = true;
-      drafts.delete(key);
       let failed = 0;
       for (let i = 0; i < state.files.length; i++) {
         showMsg(formMsg, fmt(t.sendingImages, { i: i + 1, n: state.files.length }));
@@ -1869,38 +2008,44 @@
       closeBtn.focus();
     }
 
-    if (state.files.length > 0) renderThumbs();
-    else renderLimits();
-    titleInput.focus();
+    refreshControls();
+    renderLimits();
+    if (checking) guard(checkDrafts());
+    else startWriting(null);
+
+    /** 種別と区分の欄を語彙で埋める。前に選んでいた値を戻すので、書きかけの確かめが済んでから呼ぶ。 */
+    function fillChoices(vocab) {
+      kindSelect.textContent = '';
+      // 種別を受け取った側が付けるアプリでは、報告する人に種別も区分も聞かない。欄は隠したまま、
+      // 種別は台帳の決めた 1 つ、区分は呼ぶ側が画面から決めた値（無ければ一覧の先頭）を送る。
+      const intake = intakeKind(vocab);
+      kindField.hidden = intake !== '';
+      intakeNote.hidden = intake === '';
+      bodyInput.placeholder = intake ? t.intakeBodyHint : t.bodyHint;
+      vocab.kinds.forEach(function (k) {
+        if (intake && (!k || k.id !== intake)) return;
+        if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
+      });
+      const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
+      if (wanted) kindSelect.value = wanted;
+      const categories = vocabChoices(vocab.categories);
+      categorySelect.textContent = '';
+      categories.forEach(function (v) { categorySelect.appendChild(h('option', { value: v.id, text: v.label })); });
+      const wantedCategory = restorableChoice(!intake && saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
+      if (wantedCategory) categorySelect.value = wantedCategory;
+      categoryField.hidden = intake !== '' || categories.length === 0;
+    }
 
     // 語彙（種別・状態の言葉）と、同じ画面の案件と、見ている人を並べて読む。
     // 種別が読めなければ送れない（台帳は一覧に無い種別を拒否する）。書いた文は残したまま読み直せる。
     function loadKinds() {
       return loadVocab().then(function (vocab) {
         if (current !== d) return vocab;
+        vocabNow = vocab;
         limits = limitsFrom(vocab);
         renderLimits();
-        kindSelect.textContent = '';
-        // 種別を受け取った側が付けるアプリでは、報告する人に種別も区分も聞かない。欄は隠したまま、
-        // 種別は台帳の決めた 1 つ、区分は呼ぶ側が画面から決めた値（無ければ一覧の先頭）を送る。
-        const intake = intakeKind(vocab);
-        kindField.hidden = intake !== '';
-        intakeNote.hidden = intake === '';
-        bodyInput.placeholder = intake ? t.intakeBodyHint : t.bodyHint;
-        vocab.kinds.forEach(function (k) {
-          if (intake && (!k || k.id !== intake)) return;
-          if (k && typeof k.id === 'string') kindSelect.appendChild(h('option', { value: k.id, text: typeof k.label === 'string' && k.label !== '' ? k.label : k.id }));
-        });
-        const wanted = restorableChoice(saved && saved.kind, Array.prototype.map.call(kindSelect.options, function (op) { return op.value; }));
-        if (wanted) kindSelect.value = wanted;
-        const categories = vocabChoices(vocab.categories);
-        categorySelect.textContent = '';
-        categories.forEach(function (v) { categorySelect.appendChild(h('option', { value: v.id, text: v.label })); });
-        const wantedCategory = restorableChoice(!intake && saved && saved.category ? saved.category : o.category, categories.map(function (v) { return v.id; }));
-        if (wantedCategory) categorySelect.value = wantedCategory;
-        categoryField.hidden = intake !== '' || categories.length === 0;
-        kindSelect.disabled = false;
-        sendBtn.disabled = kindSelect.options.length === 0;
+        if (!checking) fillChoices(vocab);
+        refreshControls();
         showMsg(formMsg, '');
         return vocab;
       }, function (err) {
@@ -1924,7 +2069,7 @@
       const sameReady = vocabReady.then(function (vocab) {
         return api('GET', '/v1/cases', { query: sameScreenQuery(o.screenId, o.environment, vocab) });
       });
-      return Promise.all([sameReady, vocabReady, loadMe().catch(function () { return null; })]).then(function (all) {
+      return Promise.all([sameReady, vocabReady, meReady.catch(function () { return null; })]).then(function (all) {
         if (current !== d || state.sent) return;
         const res = all[0];
         const vocab = all[1];
@@ -2497,7 +2642,7 @@
     }
 
     function replyKey(number) {
-      return JSON.stringify([view.me && view.me.person, number]);
+      return JSON.stringify([viewerKey(view.me), number]);
     }
 
     /** 役割に応じた操作。operate = 種別・区分、状態と返事（1 つの「送る」）、approve = 承認、assign = 担当。 */
