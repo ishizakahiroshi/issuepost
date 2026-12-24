@@ -125,6 +125,7 @@
       assigneeNotYet: 'まだ',
       loadMore: 'もっと見る',
       listLoadFailed: '一覧を読めませんでした。',
+      contextFailed: '一部を読めなかったので、操作の欄や状態の言葉を出せていません。',
       unreadMark: '未読',
       back: '一覧へ戻る',
       detailLoadFailed: '案件を読めませんでした。',
@@ -1687,7 +1688,7 @@
       },
     });
 
-    add(d.body, [h('div', { class: 'issuepost-draft-note' }, draftMsg), same, form]);
+    add(d.body, [h('div', { class: 'issuepost-top-note' }, draftMsg), same, form]);
     add(d.notice, formMsg);
     add(d.footer, [cancelBtn, sendBtn]);
 
@@ -2140,6 +2141,7 @@
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
+      started: false, // 一覧を 1 回でも読みに行ったか
     };
 
     const filterAll = h('button', { type: 'button', class: 'issuepost-seg', 'aria-pressed': 'true', text: t.filterAll });
@@ -2181,6 +2183,7 @@
         x.box.hidden = list.length === 0;
         x.select.textContent = '';
         [{ id: '', label: t.filterAny }].concat(list).forEach(function (v) { x.select.appendChild(h('option', { value: v.id, text: v.label })); });
+        x.select.value = view.filters[x.key]; // 作り直しても、選んでいたものと中身をずらさない
       });
     }
     function columnCount() { return String((showsNotify() ? 8 : 7) + shownExtras().length); }
@@ -2207,7 +2210,9 @@
       h('div', { class: 'issuepost-table-wrap' }, table),
       h('div', { class: 'issuepost-more' }, moreBtn));
     const detailView = h('div', { class: 'issuepost-detailview', hidden: true });
-    add(d.body, [listView, detailView]);
+    // 語彙か見ている人を読めなかったときの知らせ。一覧と詳細の両方で見えるように一番上へ置く
+    const contextMsg = messageArea();
+    add(d.body, [h('div', { class: 'issuepost-top-note' }, contextMsg), listView, detailView]);
     // 知らせは一覧と詳細で分ける。詳細を開いているあいだは詳細の分だけを出す
     const listNotice = h('div', null, listMsg);
     const detailMsg = messageArea();
@@ -2836,21 +2841,74 @@
       return out;
     }
 
-    showMsg(listMsg, t.loading);
-    return Promise.all([
-      loadVocab().catch(function () { return null; }),
-      loadMe().catch(function () { return null; }),
-      loadUnread().catch(function () { return null; }),
-    ]).then(function (all) {
+    /**
+     * 語彙・見ている人・未読を読んで、窓に当てる。最初も「もう一度読む」もここを通る。
+     * **読めているものは、読み直しの失敗で消さない**（出ていた操作の欄が消える）。読めなかったことは必ず知らせる
+     * （黙っていると、権限が無いように見える）。未読だけの失敗は知らせない（入口の数は次の読み直しで直る）。
+     */
+    async function loadContext() {
+      let problem = null;
+      const orKeep = function (old) {
+        return function (err) {
+          if (!old) problem = problem || err;
+          return old;
+        };
+      };
+      const all = await Promise.all([
+        view.vocab || loadVocab().catch(orKeep(null)),
+        loadMe().catch(orKeep(view.me)),
+        loadUnread().catch(function () { return null; }),
+      ]);
+      // 送っている途中に画面を描き直さない（止めた操作が、作り直されて動いてしまう）
+      while (current === d && d.busy) await delay(200);
       if (current !== d) return;
+      // 見ている人が前と違う（読めていなかった人が分かったときも）。前の人の一覧に、新しい人の操作を出さない
+      const other = viewerKey(all[1]) !== viewerKey(view.me);
       view.vocab = all[0];
       view.me = all[1];
+      if (other) {
+        view.generation += 1;
+        view.cases = [];
+        view.cursor = '';
+        view.loaded = false;
+        view.picked = {};
+        view.people = { names: {}, off: false };
+        view.unread = new Set();
+      }
       if (all[2] && Array.isArray(all[2].numbers)) view.unread = new Set(all[2].numbers);
       filterMine.disabled = !(view.me && view.me.person);
       notifyTh.hidden = !showsNotify();
       setupExtras();
-      return loadPage('');
-    });
+      showMsg(contextMsg, problem ? [t.contextFailed, errorMessage(problem, t)] : '', problem ? 'error' : null);
+      if (problem) {
+        contextMsg.appendChild(button(t.retry, {
+          small: true,
+          onclick: function () {
+            showMsg(contextMsg, t.loading);
+            d.dialog.focus();
+            guard(loadContext());
+          },
+        }));
+      }
+      const first = !view.started;
+      view.started = true;
+      const page = first || other ? loadPage('') : null;
+      if (!page) renderRows();
+      if (detailOpen(view.openNumber)) {
+        lockControls(d, true);
+        try {
+          await reloadDetail(view.openNumber, '');
+        } finally {
+          lockControls(d, false);
+        }
+      } else if (!first && focusLost(d)) {
+        (problem ? contextMsg.querySelector('button') : filterAll).focus();
+      }
+      await page;
+    }
+
+    showMsg(listMsg, t.loading);
+    return loadContext();
   }
 
   function cssEscape(value) {
