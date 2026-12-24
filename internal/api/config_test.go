@@ -3,6 +3,9 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/ishizakahiroshi/doorpost/config"
+
+	"github.com/ishizakahiroshi/issuepost/relay"
 )
 
 // テストの fixture はすべて合成データ。
@@ -371,5 +376,40 @@ func TestSourceWithSpacePasses(t *testing.T) {
 	}
 	if got, ok := cfg.Scopes[0].IntakeSource(); !ok || got != "app one" {
 		t.Errorf("source = %q, %v", got, ok)
+	}
+	if got := cfg.SourcesClosedToRelay(); len(got) != 1 || got[0] != "app one" {
+		t.Errorf("中継の口から開けない source を挙げていない: %q", got)
+	}
+}
+
+// 英数字と「_」「-」「.」だけの source と、番号を採らない範囲（"*"）は挙げない。同じ source は 1 回だけ。
+func TestSourcesClosedToRelay(t *testing.T) {
+	cfg := &Config{Scopes: []Scope{
+		{Source: []string{"App_one-2.x"}}, {Source: []string{"*"}}, {Source: []string{"a b", "c"}},
+		{Source: []string{"app/two"}}, {Source: []string{"app two"}}, {Source: []string{"app two"}},
+	}}
+	if got := cfg.SourcesClosedToRelay(); strings.Join(got, ",") != "app/two,app two" {
+		t.Errorf("挙げた source が違う: %q", got)
+	}
+}
+
+// 挙げるかどうかが、中継の口の実際の通し方とそろっている（片方だけ直して食い違わないように）。
+func TestSourcesClosedToRelayMatchesRelay(t *testing.T) {
+	reached := false
+	ledger := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer ledger.Close()
+	h, err := relay.New(relay.Config{LedgerURL: ledger.URL, Token: keyAppOne, Base: "/kaizen",
+		Identify: func(*http.Request) (relay.Identity, error) { return relay.Identity{Person: "u-1001"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for c := byte(' '); c <= '~'; c++ {
+		src := "a" + string(rune(c)) + "b"
+		reached = false
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases/"+url.PathEscape(src+"-1"), nil))
+		closed := len((&Config{Scopes: []Scope{{Source: []string{src}}}}).SourcesClosedToRelay()) == 1
+		if closed == reached {
+			t.Errorf("source %q: 挙げたか=%v、中継の口を通ったか=%v", src, closed, reached)
+		}
 	}
 }

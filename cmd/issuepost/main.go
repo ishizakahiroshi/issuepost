@@ -55,6 +55,11 @@ func main() {
 		std.Fatalf("起動を中止する: %v", err)
 	}
 
+	for _, src := range cfg.SourcesClosedToRelay() {
+		// 起動は続ける。中継の口を通さない呼び方（合言葉で直接読む・issuepost case）では開ける。
+		std.Printf("source %q の案件は、中継の口（relay）から詳細・返事・添付を開けない。中継を使うなら、source は英数字と _ - . だけにする", src)
+	}
+
 	st, err := store.Open(cfg.Database)
 	if err != nil {
 		std.Fatalf("起動を中止する: %v", err)

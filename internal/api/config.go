@@ -132,6 +132,26 @@ func isSourceName(v string) bool {
 	return v != "" && len(v) <= maxSourceBytes
 }
 
+// SourcesClosedToRelay は、中継の口（relay）から案件の詳細・返事・添付を開けない source を返す。
+//
+// 中継の口が通す案件番号は英数字と「_」「-」「.」だけ（relay の isCaseNumber と docs/relay.md）。
+// 番号は <source>-<seq> なので、ほかの文字が入った source の案件は、1 件も開けない。
+func (c *Config) SourcesClosedToRelay() []string {
+	var out []string
+	for i := range c.Scopes {
+		src, ok := c.Scopes[i].IntakeSource()
+		if !ok || contains(out, src) {
+			continue
+		}
+		if strings.ContainsFunc(src, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("_-.", r)
+		}) {
+			out = append(out, src)
+		}
+	}
+	return out
+}
+
 // maxAttachmentDays は添付の期限に書ける日数の上限。桁の書き間違いを起動時に止める。
 const maxAttachmentDays = 3650
 
