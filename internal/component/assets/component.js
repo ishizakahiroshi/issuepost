@@ -1292,6 +1292,14 @@
 
     closeBtn.addEventListener('click', function () { closeDialog(); });
     root.addEventListener('keydown', function (e) { onDialogKeydown(d, e); });
+    // 背景を押したあとなどで、フォーカスが窓の外（ページの本体）にあるときの Esc も受ける。
+    // 窓の中で起きたキーは上で受けている。撮っているあいだは窓を隠しているので閉じない
+    const onOutsideEsc = function (e) {
+      if (current !== d || root.contains(e.target) || !isEscape(e) || root.classList.contains('issuepost-capturing')) return;
+      onDialogKeydown(d, e);
+    };
+    document.addEventListener('keydown', onOutsideEsc);
+    d.cleanups.push(function () { document.removeEventListener('keydown', onOutsideEsc); });
     // 窓の外へ移ったフォーカスは窓へ戻す（背景はこの間触れない）
     const onFocusIn = function (e) {
       if (current === d && !root.contains(e.target)) d.dialog.focus();
@@ -1311,8 +1319,18 @@
     else d.dialog.removeAttribute('aria-busy');
   }
 
-  /** 送っている間は窓の操作を止める。止める前から止まっていたものは、戻すときも止めたまま。 */
+  /** フォーカスが窓の中のどこにも当たっていないか（止めたり消えたりした要素からは、ページの本体へ落ちる）。 */
+  function focusLost(d) {
+    const a = document.activeElement;
+    return !a || a === d.dialog || !d.dialog.contains(a);
+  }
+
+  /**
+   * 送っている間は窓の操作を止める。止める前から止まっていたものは、戻すときも止めたまま。
+   * 止めると、押したばかりのボタンからフォーカスが落ちる。戻すときに、ほかへ移していなければ元の場所へ返す。
+   */
   function lockControls(d, locked) {
+    if (locked && !d.busy) d.lockFocus = focusLost(d) ? null : document.activeElement;
     const els = d.dialog.querySelectorAll('input, select, textarea, button');
     Array.prototype.forEach.call(els, function (el) {
       if (el === d.closeBtn) return;
@@ -1327,6 +1345,12 @@
       }
     });
     setBusy(d, locked);
+    if (locked) return;
+    const back = d.lockFocus;
+    d.lockFocus = null;
+    if (back && current === d && focusLost(d) && d.dialog.contains(back) && !back.disabled && back.offsetParent !== null) {
+      back.focus({ preventScroll: true });
+    }
   }
 
   function closeDialog() {
@@ -1341,8 +1365,13 @@
     refreshBadges();
   }
 
+  function isEscape(e) {
+    return e.key === 'Escape' || e.key === 'Esc';
+  }
+
   function onDialogKeydown(d, e) {
-    if (e.key === 'Escape' || e.key === 'Esc') {
+    if (isEscape(e)) {
+      if (e.isComposing || e.defaultPrevented) return; // 変換をやめるための Esc と、アプリが使い終えた Esc
       e.preventDefault();
       e.stopPropagation();
       if (!d.busy) closeDialog();
@@ -1882,6 +1911,7 @@
             if (current !== d) return;
             if (!r.ok) {
               action.disabled = false;
+              if (focusLost(d)) action.focus({ preventScroll: true });
               showMsg(itemMsg, [t.sameFailed, errorMessage(r, t)], 'error');
               return;
             }
