@@ -169,6 +169,38 @@ mux.Handle("/kaizen/", h)
 部品の窓に書きかけがあるあいだは、ページを離れる前にブラウザの確かめが出る。時間切れのログアウトのような、
 アプリが自分でする画面の移動でも出る。窓を閉じたあとと、書いたものが無いときは出ない。
 
+### 知らせの「開く」から案件を開く
+
+知らせに載る開く先は、台帳の設定（`[[notify.case_urls]]` と、部屋あての `open_template`）に、アプリごとに書く。
+書くのは**部品を読み込んでいるアプリの画面**で、中継の口の場所（`/kaizen`）ではない。例:
+
+```toml
+[[notify.case_urls]]
+source = "app_one"
+template = "https://app-one.example.com/home#{number}"
+```
+
+部品は URL の `#` を自分では読まない（`#` はアプリの物なので）。受けた画面で番号を取り出し、`openList` に渡す。
+
+```html
+<script>
+(function () {
+  function openFromHash() {
+    var m = /^#(app_one-[0-9]+)$/.exec(location.hash); // このアプリの番号の形だけを受ける
+    if (!m || !window.Issuepost) return;
+    // 消しておく。残すと、読み直すたびに開き、同じ知らせをもう一度押しても何も起きない
+    history.replaceState(history.state, '', location.pathname + location.search);
+    window.Issuepost.openList({ number: m[1] });
+  }
+  document.addEventListener('DOMContentLoaded', openFromHash); // 部品は defer なので、このときには読み込まれている
+  window.addEventListener('hashchange', openFromHash);
+})();
+</script>
+```
+
+ログインの画面を通るアプリでは、ログインのあとも `#` の番号が残るようにする（多くは落ちる）。番号が形に合わないか
+渡らなければ、一覧だけが開く。その人が見られない案件は「見つかりませんでした」になる。
+
 ## PHP で置く（見本）
 
 `/kaizen/` の下の要求をこのファイルへ回す（前段の書き換え規則で）。値はすべて合成。

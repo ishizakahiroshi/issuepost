@@ -245,13 +245,15 @@ enabled = true
 [[notify.operator_room.sources]]
 source = "app_one"
 name = "App One"
-open_template = "https://app-one.example.com/kaizen#{number}"
+open_template = "https://app-one.example.com/home#{number}"
 
 # 知らせに載せる「開く先」。アプリ（source）ごとに 1 つ。{number} が案件番号になる。
 # 書かなければ、そのアプリの知らせには開く先を載せない。
+# 中継の口の場所（/kaizen）ではなく、部品を載せた画面を書く（上の open_template も同じ）。
+# 開いた画面で案件の詳細を出す書き方は、docs/relay.md「知らせの『開く』から案件を開く」。
 [[notify.case_urls]]
 source = "app_one"
-template = "https://app-one.example.com/kaizen#{number}"
+template = "https://app-one.example.com/home#{number}"
 
 
 # --- 添付の置き場 -------------------------------------------------------------

@@ -75,6 +75,17 @@ test('attachmentPath は数字の id だけを道にし、番号は符号にす�
   assert.equal(c.attachmentPath(null, '1'), '');
 });
 
+test('caseNumberFrom は中継の口が通す形の番号だけを受ける', () => {
+  assert.equal(c.caseNumberFrom({ number: 'app_one-12' }), 'app_one-12');
+  assert.equal(c.caseNumberFrom({ number: 'a.b-1' }), 'a.b-1');
+  assert.equal(c.caseNumberFrom({ number: 'a'.repeat(110) }), 'a'.repeat(110));
+  for (const bad of ['', '.', '..', '../1', 'a/b', 'a b', 'a%2Fb', '#app_one-12', 'app_one-12\n', 'a'.repeat(111), 12, null, ['app_one-12']]) {
+    assert.equal(c.caseNumberFrom({ number: bad }), '', String(bad));
+  }
+  // 引数なしと、クリックの処理にそのまま渡されたとき（イベント）は一覧だけ
+  for (const none of [undefined, null, {}, { type: 'click', target: {} }, 'app_one-12']) assert.equal(c.caseNumberFrom(none), '');
+});
+
 test('requestHeaders は身元の見出しを付けない', () => {
   for (const kind of ['json', 'multipart', 'none']) {
     const headers = c.requestHeaders(kind);

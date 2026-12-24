@@ -10,7 +10,9 @@
  *     報告の窓。title・body・category（区分）は初期値で、同じ画面の書きかけがあるときは書きかけを優先する。
  *     種別を受け取った側が付けるアプリ（語彙に intake_kind がある）では、種別と区分を聞かず、
  *     category をそのまま送る（無ければ一覧の先頭）。askKind: false は、語彙が届くまで種別の欄を出さない指定
- *   openList() 一覧と詳細 / mountBadge(el) 未読の数
+ *   openList({ number }) 一覧と詳細。number に案件の番号を渡すと、その詳細から開く（知らせの「開く」の受け口。
+ *     docs/relay.md「知らせの『開く』から案件を開く」）。番号の形でないものと、渡さないときは一覧だけ
+ *   mountBadge(el) 未読の数
  *   openSettings({ endpoint, note }) 知らせの受け取りの設定。endpoint: false で「自分の受け取り先」を出さず、
  *     note で中継の説明の文を差し替える
  *
@@ -396,6 +398,15 @@
     const s = typeof id === 'number' ? String(id) : (typeof id === 'string' ? id : '');
     if (!/^[0-9]{1,20}$/.test(s) || typeof number !== 'string' || number === '') return '';
     return casePath(number, 'attachments') + '/' + s;
+  }
+
+  /**
+   * openList に渡された案件の番号。中継の口が通す形（英数字と _ - . だけ・110 文字まで・「.」と「..」は不可）で
+   * なければ空。クリックの処理にそのまま渡されたイベントのような、番号の無いものも空。
+   */
+  function caseNumberFrom(opts) {
+    const v = opts && typeof opts === 'object' ? opts.number : null;
+    return typeof v === 'string' && v !== '.' && v !== '..' && /^[A-Za-z0-9_.-]{1,110}$/.test(v) ? v : '';
   }
 
   /**
@@ -1155,6 +1166,7 @@
     listQuery: listQuery,
     sameScreenQuery: sameScreenQuery,
     attachmentPath: attachmentPath,
+    caseNumberFrom: caseNumberFrom,
     requestHeaders: requestHeaders,
     requestKind: requestKind,
     truncateTitle: truncateTitle,
@@ -2330,7 +2342,8 @@
   // ---------------------------------------------------------------------------
   // 一覧と詳細
   // ---------------------------------------------------------------------------
-  function openListDialog() {
+  function openListDialog(options) {
+    const wanted = caseNumberFrom(options);
     const d = createDialog(t.listTitle, 'list');
     if (!d) return Promise.resolve();
     const view = {
@@ -3155,7 +3168,9 @@
       view.started = true;
       const page = first || other ? loadPage('') : null;
       if (!page) renderRows();
-      if (detailOpen(view.openNumber)) {
+      // 番号を渡されたら、その詳細から開く。語彙と見ている人を読んだあとでないと、操作の欄が出ない。一覧は裏で読む
+      if (first && wanted) guard(openDetail(wanted));
+      else if (detailOpen(view.openNumber)) {
         lockControls(d, true);
         try {
           await reloadDetail(view.openNumber, '');
@@ -3404,7 +3419,7 @@
 
   window.Issuepost = Object.freeze({
     open: function (opts) { guard(openReport(opts)); },
-    openList: function () { guard(openListDialog()); },
+    openList: function (opts) { guard(openListDialog(opts)); },
     openSettings: function (opts) { guard(openSettingsDialog(opts)); },
     mountBadge: mountBadge,
   });
