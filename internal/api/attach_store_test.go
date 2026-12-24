@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ishizakahiroshi/doorpost/oplog"
 
@@ -90,6 +91,22 @@ func (l *rowLedger) AddAttachment(ctx context.Context, _ store.Filter, _ string,
 	}
 	l.rows = append(l.rows, a)
 	return uint64(len(l.rows)), true, nil
+}
+
+func (l *rowLedger) LiveAttachments(context.Context, uint64) (int, error) {
+	l.rowsMu.Lock()
+	defer l.rowsMu.Unlock()
+	return len(l.rows), nil
+}
+
+func (l *rowLedger) UsedBytes(context.Context) (uint64, error) {
+	l.rowsMu.Lock()
+	defer l.rowsMu.Unlock()
+	var n uint64
+	for _, a := range l.rows {
+		n += a.SizeBytes
+	}
+	return n, nil
 }
 
 func (l *rowLedger) FindAttachment(_ context.Context, _ store.Filter, _ string, id uint64) (store.Attachment, bool, error) {
@@ -197,6 +214,59 @@ func TestClientGoneLeavesNoOrphan(t *testing.T) {
 			h.handler.ServeHTTP(httptest.NewRecorder(), uploadRequest(t, ctx, []byte("x")))
 			if f.count() != c.wantBlobs || len(l.rows) != c.wantBlobs {
 				t.Errorf("実体 %d・行 %d（どちらも %d のはず）: %s", f.count(), len(l.rows), c.wantBlobs, h.logs.String())
+			}
+		})
+	}
+}
+
+// 同時に送っても、1 件の枚数の上限と、置き場ぜんたいの上限を越えない。
+func TestConcurrentUploadsStayWithinLimits(t *testing.T) {
+	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{0}, 92)...) // 100 バイト
+	asReporter := map[string]string{HeaderPerson: "u-1001", HeaderTenant: "tenant_a"}
+
+	for _, c := range []struct {
+		name     string
+		headers  map[string]string
+		total    int64
+		sends    int
+		want     int
+		wantCode int
+	}{
+		{"枚数", asReporter, 4096, 12, 5, http.StatusConflict},
+		{"合計の大きさ", nil, 300, 12, 3, http.StatusInsufficientStorage},
+		{"上限ちょうどまでは断らない", asReporter, 500, 5, 5, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, l, f := newStoreHarness(t)
+			h.cfg.Attachments.TotalLimitBytes = c.total
+			// 全部の要求が「置く」まで進めるだけの間を作る。数えてから置くまでに守りが無いと、
+			// ここで全部が通る。
+			f.afterPut = func() error {
+				f.mu.Unlock()
+				time.Sleep(20 * time.Millisecond)
+				f.mu.Lock()
+				return nil
+			}
+			codes := make([]int, c.sends)
+			var wg sync.WaitGroup
+			for i := range codes {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					codes[i] = h.uploadAs(keyAppOne, attachPath, "a.png", "image/png", png, c.headers).Code
+				}()
+			}
+			wg.Wait()
+			ok := 0
+			for _, code := range codes {
+				if code == http.StatusCreated {
+					ok++
+				} else if code != c.wantCode {
+					t.Errorf("断り方が違う: %d（%d のはず）", code, c.wantCode)
+				}
+			}
+			if ok != c.want || len(l.rows) != c.want {
+				t.Errorf("受け付けた数 %d・行 %d（%d のはず）", ok, len(l.rows), c.want)
 			}
 		})
 	}

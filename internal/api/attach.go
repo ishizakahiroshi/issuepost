@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -198,18 +199,14 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		mimeType = sniffed
 	}
 
-	// 置き場の上限に当たっていないかを、置く前に見る。
-	used, err := s.ledger.UsedBytes(r.Context())
-	if err != nil {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
-		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+	// 枚数と置き場の上限に当たっていないかを、置く前に見て、この 1 件ぶんの席を取る。
+	seat, status, code := s.takeSeat(r.Context(), target.ID, limited, uint64(len(data)))
+	if code != "" {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", code))
+		respond.Error(w, status, code)
 		return
 	}
-	if used+uint64(len(data)) > uint64(s.cfg.Attachments.TotalLimitBytes) {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errStoreFull))
-		respond.Error(w, http.StatusInsufficientStorage, errStoreFull)
-		return
-	}
+	defer seat.leave()
 
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
@@ -231,7 +228,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	// 容量の計算にも入らない実体が残る。
 	saveCtx, cancel := afterPut(r.Context())
 	defer cancel()
-	id, found, err := s.ledger.AddAttachment(saveCtx, c.filter(), number, store.NewAttachment{
+	id, found, err := seat.add(saveCtx, c.filter(), number, store.NewAttachment{
 		Ref:       ref,
 		Filename:  filename,
 		Mime:      mimeType,
@@ -263,6 +260,80 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		Size:     uint64(len(data)),
 		SHA256:   digest,
 	})
+}
+
+// attachSeats は、受け取っている途中（まだ台帳に行が無い）の添付の数と大きさ。
+//
+// 台帳の行だけを数えると、同時に来た要求がどれも「まだ空きがある」と読み、全部が上限を越えて通る。
+// 台帳は 1 つのプロセスで動くので、途中のぶんはここで数えれば足りる。
+type attachSeats struct {
+	mu    sync.Mutex
+	files map[uint64]int // 案件ごとの枚数
+	bytes uint64
+}
+
+// attachSeat は、受け取っている途中の添付 1 件ぶん。
+type attachSeat struct {
+	s      *Server
+	caseID uint64
+	size   uint64
+	left   bool
+}
+
+// takeSeat は、台帳の行と受け取っている途中のぶんを合わせて上限を見て、席を取る。
+// code が空なら成功。limited は、1 件に付けられる枚数の上限が掛かる人か。
+func (s *Server) takeSeat(ctx context.Context, caseID uint64, limited bool, size uint64) (*attachSeat, int, respond.Code) {
+	ctx, cancel := context.WithTimeout(ctx, afterPutTimeout)
+	defer cancel()
+	s.seats.mu.Lock()
+	defer s.seats.mu.Unlock()
+
+	if limited {
+		n, err := s.ledger.LiveAttachments(ctx, caseID)
+		if err != nil {
+			return nil, http.StatusServiceUnavailable, errLedgerUnavailable
+		}
+		if n+s.seats.files[caseID] >= s.cfg.Attachments.maxFilesPerReport() {
+			return nil, http.StatusConflict, errTooManyFiles
+		}
+	}
+	used, err := s.ledger.UsedBytes(ctx)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, errLedgerUnavailable
+	}
+	if used+s.seats.bytes+size > uint64(s.cfg.Attachments.TotalLimitBytes) {
+		return nil, http.StatusInsufficientStorage, errStoreFull
+	}
+	s.seats.files[caseID]++
+	s.seats.bytes += size
+	return &attachSeat{s: s, caseID: caseID, size: size}, 0, ""
+}
+
+// add は台帳に行を足し、席を空ける。**間に数えさせない**（行と席の両方で 2 回数えると、
+// 空きがあるのに断る）。
+func (a *attachSeat) add(ctx context.Context, f store.Filter, number string, n store.NewAttachment) (uint64, bool, error) {
+	a.s.seats.mu.Lock()
+	defer a.s.seats.mu.Unlock()
+	defer a.leaveLocked()
+	return a.s.ledger.AddAttachment(ctx, f, number, n)
+}
+
+// leave は席を空ける。何回呼んでも 1 回ぶん。
+func (a *attachSeat) leave() {
+	a.s.seats.mu.Lock()
+	defer a.s.seats.mu.Unlock()
+	a.leaveLocked()
+}
+
+func (a *attachSeat) leaveLocked() {
+	if a.left {
+		return
+	}
+	a.left = true
+	a.s.seats.bytes -= a.size
+	if a.s.seats.files[a.caseID]--; a.s.seats.files[a.caseID] == 0 {
+		delete(a.s.seats.files, a.caseID)
+	}
 }
 
 // afterPutTimeout は、置いたあとの保存と引き取りにかける時間の上限。
