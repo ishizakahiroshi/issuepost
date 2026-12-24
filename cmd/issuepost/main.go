@@ -9,7 +9,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -36,8 +38,10 @@ func main() {
 		os.Exit(runCleanup(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
-	path := flag.String("config", "config.toml", "設定ファイル（TOML）のパス")
-	flag.Parse()
+	path, code, ok := serveArgs(os.Args[1:], os.Stderr)
+	if !ok {
+		os.Exit(code)
+	}
 
 	// 時刻を自分で出さない。常駐は systemd で、journald が 1 行ごとにホストの
 	// 現地時刻を前置する。ここで別に時刻を足すと 1 行に 2 つ並び、片方がずれたときに
@@ -46,7 +50,7 @@ func main() {
 	std := logger.Std()
 
 	var cfg api.Config
-	if err := config.Load(*path, &cfg); err != nil {
+	if err := config.Load(path, &cfg); err != nil {
 		// 設定が通らないまま起動しない。穴の空いた状態で動くより止まるほうがよい。
 		std.Fatalf("起動を中止する: %v", err)
 	}
@@ -129,6 +133,40 @@ func main() {
 		std.Fatalf("起動できない: %v", err)
 	}
 	<-idle
+}
+
+const usage = `使い方:
+  issuepost [-config <path>]                      台帳のサーバーを起動する
+  issuepost cleanup [-config <path>] [-dry-run]   期限の来た添付の実体を消す（定期実行から呼ぶ）
+  issuepost case show <番号>                      案件を読む
+  issuepost case set <番号> <状態> --as <ref>     案件の状態を変える（返事は標準入力）
+
+サーバーの指定:
+`
+
+// serveArgs はサーバーを起動するときの引数を読む。run が false なら、code で終わる。
+//
+// **余った引数があれば起動しない。**サブコマンドの打ち間違いを、起動として扱わないため。
+func serveArgs(args []string, stderr io.Writer) (path string, code int, run bool) {
+	fs := flag.NewFlagSet("issuepost", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
+	fs.StringVar(&path, "config", "config.toml", "設定ファイル（TOML）のパス")
+	switch err := fs.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return "", 0, false
+	case err != nil:
+		return "", 2, false
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "知らないコマンド: %q\n\n", fs.Arg(0))
+		fs.Usage()
+		return "", 2, false
+	}
+	return path, 0, true
 }
 
 // pipedStdin は、標準入力が端末でなければ（パイプやファイルなら）それを返す。
