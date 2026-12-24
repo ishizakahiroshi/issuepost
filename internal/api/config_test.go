@@ -362,3 +362,14 @@ func TestVocabularyAtColumnLimitPasses(t *testing.T) {
 		t.Errorf("保存できる長さなのに起動しない: %v", err)
 	}
 }
+
+// source の列は ASCII なら空白も入る。前から動いている設定を、版を上げただけで断らない。
+func TestSourceWithSpacePasses(t *testing.T) {
+	cfg, err := decode(t, strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["app one"]`, 1))
+	if err != nil {
+		t.Fatalf("表に入る source を断っている: %v", err)
+	}
+	if got, ok := cfg.Scopes[0].IntakeSource(); !ok || got != "app one" {
+		t.Errorf("source = %q, %v", got, ok)
+	}
+}

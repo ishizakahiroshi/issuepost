@@ -122,10 +122,10 @@ const maxVocabRunes = 32
 // maxSourceBytes は source の長さの上限（cases.source の列の長さ。ASCII だけ）。
 const maxSourceBytes = 100
 
-// isSourceName は、source が表に入る形（空白の無い ASCII・100 文字まで）かを見る。番号の接頭辞にもなる。
+// isSourceName は、source が表に入る形（ASCII の 100 文字まで。改行などの見えない文字は除く）かを見る。番号の接頭辞にもなる。
 func isSourceName(v string) bool {
 	for i := 0; i < len(v); i++ {
-		if v[i] <= ' ' || v[i] > '~' {
+		if v[i] < ' ' || v[i] > '~' {
 			return false
 		}
 	}
@@ -417,7 +417,7 @@ func (c *Config) indexScopes() error {
 			return err
 		}
 		if src, ok := s.IntakeSource(); ok && !isSourceName(src) {
-			return fmt.Errorf("scopes[%d].source は空白の無い ASCII の %d 文字までにする: %q", i, maxSourceBytes, src)
+			return fmt.Errorf("scopes[%d].source は ASCII の %d 文字までにする: %q", i, maxSourceBytes, src)
 		}
 		if src, ok := s.IntakeSource(); ok && s.AttachmentDaysAfterClose > 0 {
 			// 同じ source に 2 つの期限があると、どちらで消えるかが並び順で決まってしまう。
