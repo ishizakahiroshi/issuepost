@@ -33,7 +33,7 @@ const (
 	// ResultNoEndpoint は、試しに送ろうとしたが受け取り先が登録されていない。
 	ResultNoEndpoint = "no_endpoint"
 	// ResultNotAttempted は、送信待ちの列が満杯か、1 つの出来事にかける時間を使い切って、
-	// 送信処理を試行できなかった。
+	// 送信処理を試行できなかった。まとめて届いた同じ異常の代表の 1 通が、部屋へ届かなかったときも。
 	ResultNotAttempted = "not_attempted"
 	// ResultSkippedRepeat は、同じ異常の終わっていない案件を既に部屋へ知らせてあるので送らなかった。
 	ResultSkippedRepeat = store.ResultSkippedRepeat
@@ -139,8 +139,9 @@ type Notifier struct {
 	wg     sync.WaitGroup
 	// budget は 1 つの出来事にかける時間の上限。送る相手が何人いても、ここで切る。
 	budget time.Duration
-	// anomalies は、いま部屋へ送っている途中の異常。続けて届いた同じ異常を、同時に送らないため。
-	anomalies sync.Map
+	// anomalies は、いま部屋へ送っている途中の異常と、そのあいだに届いた同じ異常。同時に送らないため。
+	anomalies   map[anomalyKey][]roomNotice
+	anomaliesMu sync.Mutex
 }
 
 // New は知らせを送る口を作る。cfg は [Config.Validate] を通したもの。
@@ -169,9 +170,10 @@ func New(cfg *Config, st Store, label func(string) string, logger *oplog.Logger,
 				return http.ErrUseLastResponse
 			},
 		},
-		queue:  make(chan Event, queueSize),
-		drops:  make(chan droppedEvent, queueSize),
-		budget: 3*cfg.Timeout() + 30*time.Second,
+		queue:     make(chan Event, queueSize),
+		drops:     make(chan droppedEvent, queueSize),
+		budget:    3*cfg.Timeout() + 30*time.Second,
+		anomalies: map[anomalyKey][]roomNotice{},
 	}
 }
 
@@ -414,50 +416,119 @@ func (n *Notifier) deliver(ev Event) {
 // anomalyKey は「同じ異常」の見分け。環境か顧客が違えば、別の異常として知らせる。
 type anomalyKey struct{ source, tenant, environment, fingerprint string }
 
+// roomNotice は、運営側の部屋へ知らせる案件 1 件。
+type roomNotice struct {
+	caseID uint64
+	number string
+	msg    message
+}
+
 // toOperatorRoom は新しい案件を運営側の部屋へ知らせる。部屋が設定に無いか、
 // 止める設定（enabled = false）があれば送らない。
 //
 // **同じ異常は最初の 1 回だけ送る。**部屋へ知らせてある終わっていない案件があるときだけ省く。
 // 前の知らせが届いていなければ、次の 1 件で送る（誰も知らないままにしない）。
+// 送っているあいだに届いた同じ異常は、その結果が出てから、省くか送るかを決める。
 func (n *Notifier) toOperatorRoom(ctx context.Context, ev Event, notice store.Notice, msg message) {
 	if !n.cfg.OperatorRoom.On() {
 		return
 	}
-	r := ""
-	if notice.Fingerprint != "" {
-		key := anomalyKey{notice.Source, notice.TenantRef, notice.Environment, notice.Fingerprint}
-		if _, sending := n.anomalies.LoadOrStore(key, true); sending {
-			// 送れたかはまだ分からないので、結果の行は残さない。
-			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number),
-				oplog.Str("trigger", TriggerNewCase), oplog.Str("result", "same_anomaly_in_flight"))
-			return
+	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
+	batch := []roomNotice{{caseID: ev.CaseID, number: notice.Number, msg: msg}}
+	if notice.Fingerprint == "" {
+		n.recordRoom(batch, n.postForm(ctx, room, msg))
+		return
+	}
+
+	key := anomalyKey{notice.Source, notice.TenantRef, notice.Environment, notice.Fingerprint}
+	if !n.claimAnomaly(key, batch[0]) {
+		return // いま送っている側が、結果を見て引き受ける
+	}
+	claimed := true
+	defer func() {
+		// 途中で落ちたときも外す。残すと、この異常を二度と知らせない。
+		if claimed {
+			n.anomaliesMu.Lock()
+			delete(n.anomalies, key)
+			n.anomaliesMu.Unlock()
 		}
-		// 結果を残し終えてから外す。先に外すと、次の 1 件が「まだ知らせていない」と読む。
-		defer n.anomalies.Delete(key)
-		known, err := n.st.RoomKnowsAnomaly(ctx, ev.CaseID)
-		if err != nil {
-			// 確かめられないときは送る。二重に届くほうが、届かないより軽い。
-			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "repeat_unreadable"))
+	}()
+	known, err := n.st.RoomKnowsAnomaly(ctx, ev.CaseID)
+	if err != nil {
+		// 確かめられないときは送る。二重に届くほうが、届かないより軽い。
+		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "repeat_unreadable"))
+	}
+	for len(batch) > 0 {
+		if !known {
+			last := len(batch) - 1
+			// 時間の上限は 1 通ごとに取り直す。待っていた分を、前の 1 通の時間切れに巻き込まない。
+			sendCtx, cancel := context.WithTimeout(context.Background(), n.budget)
+			r := n.postForm(sendCtx, room, batch[last].msg)
+			cancel()
+			n.recordRoom(batch[last:], r)
+			batch, known = batch[:last], r == ResultOK
 		}
 		if known {
-			r = ResultSkippedRepeat
+			n.recordRoom(batch, ResultSkippedRepeat)
+		} else {
+			n.recordRoom(batch, ResultNotAttempted)
+		}
+		// 結果を残し終えてから外す。先に外すと、次の 1 件が「まだ知らせていない」と読む。
+		batch = n.nextAnomalies(key)
+	}
+	claimed = false
+}
+
+// claimAnomaly は、この異常を部屋へ送る役を取る。ほかの流れが送っている途中なら、その待ちに足して false。
+func (n *Notifier) claimAnomaly(key anomalyKey, rn roomNotice) bool {
+	n.anomaliesMu.Lock()
+	defer n.anomaliesMu.Unlock()
+	waiting, sending := n.anomalies[key]
+	if sending {
+		n.anomalies[key] = append(waiting, rn)
+		return false
+	}
+	n.anomalies[key] = nil
+	return true
+}
+
+// nextAnomalies は、送っているあいだに届いた同じ異常を取り出す。無ければ、送る役を降りて空を返す。
+func (n *Notifier) nextAnomalies(key anomalyKey) []roomNotice {
+	n.anomaliesMu.Lock()
+	defer n.anomaliesMu.Unlock()
+	waiting := n.anomalies[key]
+	if len(waiting) == 0 {
+		delete(n.anomalies, key)
+		return nil
+	}
+	n.anomalies[key] = nil
+	return waiting
+}
+
+// recordRoom は、部屋あての結果を案件ごとに 1 行残す。1 回の INSERT に入れるのは queueSize 行まで。
+func (n *Notifier) recordRoom(notices []roomNotice, result string) {
+	for len(notices) > 0 {
+		part := notices[:min(len(notices), queueSize)]
+		notices = notices[len(part):]
+		rows := make([]store.Delivery, 0, len(part))
+		for _, rn := range part {
+			rows = append(rows, store.Delivery{CaseID: rn.caseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: result})
+		}
+		ctx, cancel := recordContext()
+		err := n.st.RecordDeliveries(ctx, rows)
+		cancel()
+		for _, rn := range part {
+			if err != nil {
+				n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", rn.number), oplog.Str("error", "deliveries_unwritable"))
+			}
+			n.logger.Print(
+				oplog.Str("op", "notify"),
+				oplog.Str("number", rn.number),
+				oplog.Str("trigger", TriggerNewCase),
+				oplog.Str("result", result),
+			)
 		}
 	}
-	if r == "" {
-		r = n.postForm(ctx, strings.TrimSpace(n.cfg.OperatorRoom.URL), msg)
-	}
-	row := store.Delivery{CaseID: ev.CaseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: r}
-	recCtx, cancel := recordContext()
-	defer cancel()
-	if err := n.st.RecordDeliveries(recCtx, []store.Delivery{row}); err != nil {
-		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "deliveries_unwritable"))
-	}
-	n.logger.Print(
-		oplog.Str("op", "notify"),
-		oplog.Str("number", notice.Number),
-		oplog.Str("trigger", TriggerNewCase),
-		oplog.Str("result", r),
-	)
 }
 
 // sendToEndpoint は本人の登録へ送り、直近の結果を残す。
