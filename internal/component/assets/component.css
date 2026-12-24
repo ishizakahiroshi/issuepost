@@ -148,6 +148,15 @@
   overflow-wrap: anywhere;
 }
 
+/* 結果の知らせ。本文の下に置いて動かさない。知らせが無ければ高さは 0 */
+.issuepost .issuepost-dialog-notice {
+  flex: 0 0 auto;
+  max-height: 35vh;
+  padding: 0 16px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
 .issuepost .issuepost-dialog-foot {
   display: flex;
   flex-wrap: wrap;
@@ -392,6 +401,10 @@
   border-radius: calc(var(--ip-radius) - 2px);
   background: var(--ip-surface);
   font-size: 14px;
+}
+
+.issuepost .issuepost-dialog-notice .issuepost-msg {
+  margin: 8px 0 12px;
 }
 
 .issuepost .issuepost-msg p + p {
@@ -1033,6 +1046,10 @@
 
   .issuepost .issuepost-dialog-body {
     padding: 12px;
+  }
+
+  .issuepost .issuepost-dialog-notice {
+    padding: 0 12px;
   }
 
   .issuepost .issuepost-dialog-foot .issuepost-btn {

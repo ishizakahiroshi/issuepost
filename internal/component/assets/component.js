@@ -1270,6 +1270,8 @@
     const titleId = uid('title');
     const closeBtn = h('button', { type: 'button', class: 'issuepost-icon-btn', 'aria-label': t.close, text: '×' });
     const body = h('div', { class: 'issuepost-dialog-body' });
+    // 結果の知らせ。本文と一緒に流れて見えなくならないよう、本文とボタンのあいだに置いて動かさない
+    const notice = h('div', { class: 'issuepost-dialog-notice' });
     const footer = h('div', { class: 'issuepost-dialog-foot' });
     const head = h('div', { class: 'issuepost-dialog-head' }, h('h2', { id: titleId, class: 'issuepost-title', text: title }));
     (Array.isArray(headExtras) ? headExtras : []).forEach(function (el) { if (el) head.appendChild(el); });
@@ -1283,9 +1285,10 @@
     },
     head,
     body,
+    notice,
     footer);
     const root = h('div', { class: 'issuepost issuepost-layer' }, h('div', { class: 'issuepost-backdrop' }), dialog);
-    const d = { root: root, dialog: dialog, body: body, footer: footer, closeBtn: closeBtn, opener: opener, busy: false, cleanups: [] };
+    const d = { root: root, dialog: dialog, body: body, notice: notice, footer: footer, closeBtn: closeBtn, opener: opener, busy: false, cleanups: [] };
 
     closeBtn.addEventListener('click', function () { closeDialog(); });
     root.addEventListener('keydown', function (e) { onDialogKeydown(d, e); });
@@ -1535,7 +1538,8 @@
       },
     });
 
-    add(d.body, [same, form, formMsg]);
+    add(d.body, [same, form]);
+    add(d.notice, formMsg);
     add(d.footer, [cancelBtn, sendBtn]);
 
     if (saved) {
@@ -1773,6 +1777,7 @@
     }
 
     function showDone(number, failed) {
+      showMsg(formMsg, '');
       d.body.textContent = '';
       d.footer.textContent = '';
       d.body.appendChild(h('div', { class: 'issuepost-result' + (failed > 0 ? ' issuepost-msg-error' : ' issuepost-msg-ok'), role: failed > 0 ? 'alert' : 'status' },
@@ -1972,10 +1977,21 @@
         filterBoxes.map(function (x) { return x.box; }),
         h('label', { class: 'issuepost-filter', for: assigneeId }, h('span', { text: t.assigneeFilterLabel + ':' }), assigneeSel)),
       h('div', { class: 'issuepost-table-wrap' }, table),
-      h('div', { class: 'issuepost-more' }, moreBtn),
-      listMsg);
+      h('div', { class: 'issuepost-more' }, moreBtn));
     const detailView = h('div', { class: 'issuepost-detailview', hidden: true });
     add(d.body, [listView, detailView]);
+    // 知らせは一覧と詳細で分ける。詳細を開いているあいだは詳細の分だけを出す
+    const listNotice = h('div', null, listMsg);
+    const detailMsg = messageArea();
+    const detailNotice = h('div', { hidden: true }, detailMsg);
+    add(d.notice, [listNotice, detailNotice]);
+    /** 案件の詳細を、いまも開いているか。待つあいだに別の案件へ移っていたら、前の案件の知らせを出さない。 */
+    function detailOpen(number) {
+      return current === d && view.openNumber === number && !detailView.hidden;
+    }
+    function sayDetail(number, lines, kind) {
+      if (detailOpen(number)) showMsg(detailMsg, lines, kind);
+    }
     add(d.footer, button(t.close, { onclick: function () { closeDialog(); } }));
 
     function setFilter(mine) {
@@ -2203,6 +2219,9 @@
     function backToList() {
       detailView.hidden = true;
       detailView.textContent = '';
+      showMsg(detailMsg, '');
+      detailNotice.hidden = true;
+      listNotice.hidden = false;
       listView.hidden = false;
       renderRows();
       const row = view.openNumber ? rows.querySelector('button[data-number="' + cssEscape(view.openNumber) + '"]') : null;
@@ -2214,25 +2233,26 @@
       const generation = view.detailGeneration += 1;
       delete view.picked[number];
       listView.hidden = true;
+      listNotice.hidden = true;
       detailView.hidden = false;
+      detailNotice.hidden = false;
       detailView.textContent = '';
       const backBtn = button(t.back, { small: true, onclick: backToList });
-      const msg = messageArea();
-      add(detailView, [backBtn, msg]);
-      showMsg(msg, t.loading);
+      add(detailView, backBtn);
+      showMsg(detailMsg, t.loading);
       backBtn.focus();
       const res = await api('GET', casePath(number));
-      const stale = function () { return current !== d || view.openNumber !== number || detailView.hidden; };
+      const stale = function () { return !detailOpen(number); };
       if (stale()) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
-        if (generation === view.detailGeneration) showMsg(msg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        if (generation === view.detailGeneration) showMsg(detailMsg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
         return;
       }
       if (generation === view.detailGeneration) await fillDetailNames(res.data);
       if (stale()) return;
       if (generation === view.detailGeneration) {
         renderDetail(res.data, '');
-        if (replyDrafts.has(replyKey(number)) && roleActions(view.me && view.me.roles).answer) showMsg(detailMsg(), t.replyRestored);
+        if (replyDrafts.has(replyKey(number)) && roleActions(view.me && view.me.roles).answer) showMsg(detailMsg, t.replyRestored);
       }
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
@@ -2243,7 +2263,7 @@
     /** 詳細を読み直して描き直す。描けたら true。keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。 */
     async function reloadDetail(number, okMessage, focusKey, keep) {
       const generation = view.detailGeneration += 1;
-      const stale = function () { return current !== d || view.openNumber !== number || detailView.hidden || generation !== view.detailGeneration; };
+      const stale = function () { return !detailOpen(number) || generation !== view.detailGeneration; };
       const res = await api('GET', casePath(number));
       if (stale()) return false;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
@@ -2260,12 +2280,11 @@
 
     function renderDetail(c, okMessage, focusKey) {
       detailView.textContent = '';
+      showMsg(detailMsg, '');
       const backBtn = button(t.back, { small: true, onclick: backToList });
-      const msg = messageArea();
-      detailMsgArea = msg;
       if (!c) {
-        add(detailView, [backBtn, msg]);
-        showMsg(msg, t.detailLoadFailed, 'error');
+        add(detailView, backBtn);
+        showMsg(detailMsg, t.detailLoadFailed, 'error');
         return;
       }
       const vocab = view.vocab;
@@ -2351,8 +2370,7 @@
         add(detailView, h('section', { class: 'issuepost-section issuepost-actions' },
           h('h4', { class: 'issuepost-subtitle', text: t.actionsHeading }), actions));
       }
-      add(detailView, msg);
-      if (okMessage) showMsg(msg, okMessage, 'ok');
+      if (okMessage) showMsg(detailMsg, okMessage, 'ok');
       const target = focusKey ? detailView.querySelector('[data-focus-key="' + focusKey + '"]') : null;
       (target || heading).focus();
     }
@@ -2377,7 +2395,7 @@
       lockControls(d, false);
       if (current !== d) return;
       if (!res.ok) {
-        showMsg(detailMsg(), [failText, errorMessage(res, t)], 'error');
+        sayDetail(number, [failText, errorMessage(res, t)], 'error');
         return;
       }
       await reloadDetail(number, okText);
@@ -2385,11 +2403,6 @@
 
     function replyKey(number) {
       return JSON.stringify([view.me && view.me.person, number]);
-    }
-
-    let detailMsgArea = null;
-    function detailMsg() {
-      return detailMsgArea;
     }
 
     /** 役割に応じた操作。operate = 種別・区分、状態と返事（1 つの「送る」）、approve = 承認、assign = 担当。 */
@@ -2412,19 +2425,17 @@
       async function showConflict(failed, fresh, focusKey) {
         const before = detailView.querySelector('[data-keep="approval-note"]');
         const note = before ? before.value : '';
-        showMsg(detailMsg(), t.conflictReading);
+        sayDetail(c.number, t.conflictReading);
         let reloaded = false;
         try {
           reloaded = await reloadDetail(c.number, '', focusKey, true);
         } finally {
           lockControls(d, false);
         }
-        if (current !== d || view.openNumber !== c.number || detailView.hidden) return;
+        if (!detailOpen(c.number)) return;
         const after = reloaded ? detailView.querySelector('[data-keep="approval-note"]') : null;
         if (after && note) after.value = note;
-        showMsg(detailMsg(), [failed, reloaded ? fresh : t.conflictStale], 'error');
-        // 知らせの欄は操作の下にある。隠れたままだと、選択が戻ったことに気づかず、返事だけを送ってしまう
-        detailMsg().scrollIntoView({ block: 'nearest' });
+        showMsg(detailMsg, [failed, reloaded ? fresh : t.conflictStale], 'error');
       }
 
       async function patch(changes, focusKey) {
@@ -2437,7 +2448,7 @@
         lockControls(d, false);
         if (current !== d) return;
         if (!res.ok) {
-          showMsg(detailMsg(), [t.actionFailed, errorMessage(res, t)], 'error');
+          sayDetail(c.number, [t.actionFailed, errorMessage(res, t)], 'error');
           return;
         }
         await reloadDetail(c.number, t.changed, focusKey);
@@ -2492,7 +2503,7 @@
             if (statuses.length > 0 && sel.value !== c.status) changes.status = sel.value;
             if (text.value.trim() !== '') changes.reply = text.value;
             if (!hasOwn(changes, 'status') && !hasOwn(changes, 'reply')) {
-              showMsg(detailMsg(), t.answerMissing, 'error');
+              showMsg(detailMsg, t.answerMissing, 'error');
               text.focus();
               return;
             }
@@ -2506,23 +2517,21 @@
             if (outcomeUnknown(res)) {
               // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す。
               // **確かめ終わるまで操作を止めたままにする。**先に解くと、届いている返事をもう一度送れてしまう
-              showMsg(detailMsg(), t.replyChecking);
+              sayDetail(c.number, t.replyChecking);
               let checked = false;
               try {
                 checked = await reloadDetail(c.number, '', '', true);
               } finally {
                 lockControls(d, false);
               }
-              if (current === d && view.openNumber === c.number && !detailView.hidden) {
-                showMsg(detailMsg(), checked ? t.replyUnknown : t.replyUncheckable, 'error');
-              }
+              sayDetail(c.number, checked ? t.replyUnknown : t.replyUncheckable, 'error');
               return;
             }
             lockControls(d, false);
             if (current !== d) return;
             if (!res.ok) {
               // 書いた返事は欄に残したまま
-              showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
+              sayDetail(c.number, [t.replyFailed, errorMessage(res, t)], 'error');
               return;
             }
             replyDrafts.delete(replyKey(c.number));
@@ -2554,7 +2563,7 @@
         setBtn.addEventListener('click', function () {
           const v = input.value.trim();
           if (!v) {
-            showMsg(detailMsg(), t.assigneeMissing, 'error');
+            showMsg(detailMsg, t.assigneeMissing, 'error');
             input.focus();
             return;
           }
@@ -2607,7 +2616,8 @@
     if (!d) return Promise.resolve();
     const content = h('div', { class: 'issuepost-settings' });
     const msg = messageArea();
-    add(d.body, [content, msg]);
+    add(d.body, content);
+    add(d.notice, msg);
     add(d.footer, button(t.close, { onclick: function () { closeDialog(); } }));
 
     async function load(focusKey) {
