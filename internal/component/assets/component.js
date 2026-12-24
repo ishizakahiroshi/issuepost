@@ -181,7 +181,13 @@
       assigneeClear: '担当を外す',
       assigneeMissing: '担当の識別子を入れてください。',
       changed: '変えました。',
-      replied: '送りました。報告した人に知らせが届きます。',
+      // 送ったあとの文。台帳に保存できたことと、知らせが届いたことを分ける（知らせを送らない案件もある）
+      replied: '送りました。知らせを送ったときは、結果が「通知」の欄に出ます。',
+      repliedSent: '送りました。知らせを受け取る人には届きました。',
+      repliedOff: '送りました。相手は知らせを受け取らない設定なので、画面を開くまで気づきません。',
+      repliedMissed: '送りました。ただし、知らせが届いていない人がいます。「通知」の欄の「もう一度送る」で送り直せます。',
+      repliedSaved: '送りました。',
+      reloadFailed: '表示を読み直せませんでした。一覧へ戻って、開き直してください。',
       actionFailed: '変えられませんでした。',
       // ほかの人が先に変えていたとき（errors.case_changed の言い方を、その場の操作に合わせたもの）
       conflictReading: 'ほかの人が先に変えました。いまの内容を読み直しています…',
@@ -289,6 +295,8 @@
   const REF_MAX = 128; // assignee_ref などの識別子
   const NOTE_MAX = 1024; // case_events.note
   const POLL_MS = 60000; // 未読の数を読み直す間隔
+  // 保存のあと、読み直すまでの待ち。知らせは台帳の裏で送るので、すぐ読むと結果がまだ無い
+  const SETTLE_MS = 1500;
   const REQUEST_TIMEOUT_MS = 20000;
   const UPLOAD_TIMEOUT_MS = 60000;
   const SAME_SCREEN_MAX = 10; // 窓の上に並べる「同じ画面の案件」の上限
@@ -611,11 +619,52 @@
   }
 
   /**
-   * 台帳が受け付けたかどうか分からない失敗か（時間切れ・読めない応答）。
+   * 台帳が受け付けたかどうか分からない失敗か（通信が途中で切れた・時間切れ・読めない応答・中継の口が台帳の応答を
+   * 受け取れなかった 502 と 504）。
    * **「送れませんでした」と言い切らない。**保存されたあとで返事だけが遅れたのなら、送り直すと 2 つになる。
+   * 台帳が「保存できなかった」と答えたもの（503）と、断ったもの（4xx）・ログイン画面への転送は、送れていない。
    */
   function outcomeUnknown(res) {
-    return !!res && !res.ok && ['timeout', 'bad_response', 'ledger_timeout'].indexOf(res.code) >= 0;
+    if (!res || res.ok) return false;
+    if (['network', 'timeout', 'bad_response', 'ledger_timeout', 'ledger_unreachable'].indexOf(res.code) >= 0) return true;
+    return res.status === 502 || res.status === 504;
+  }
+
+  /**
+   * 届いたか分からなかった返事と状態が、台帳に入っていたか。before は送ったときに見ていた案件、after は読み直した案件。
+   * 返事は、本人が書いた同じ文の数が増えたかで見る（前から同じ文があっても取り違えない）。状態と返事は台帳が
+   * まとめて保存するので、返事が入っていれば状態も入っている。
+   */
+  function replyLanded(before, after, changes, person) {
+    if (!after || !changes || !person) return false;
+    if (hasOwn(changes, 'reply')) {
+      const count = function (c) {
+        return (c && Array.isArray(c.replies) ? c.replies : []).filter(function (r) {
+          return r && r.author_ref === person && r.body === changes.reply;
+        }).length;
+      };
+      return count(after) > count(before);
+    }
+    return hasOwn(changes, 'status') && after.status === changes.status;
+  }
+
+  /** 本人が最後に書いた返事の日時。無ければ空。 */
+  function lastReplyAt(c, person) {
+    const mine = (c && Array.isArray(c.replies) ? c.replies : []).filter(function (r) { return r && person && r.author_ref === person; });
+    return mine.length > 0 && typeof mine[mine.length - 1].replied_at === 'string' ? mine[mine.length - 1].replied_at : '';
+  }
+
+  /**
+   * 送ったあとの文と色。since（保存した日時）より前の結果は、前の知らせのものなので使わない。
+   * 'sent' は「受け取る人の全員に届いた」で、受け取らない設定の人は入らない（設計文書 §8）。「報告した人に届いた」とは書かない。
+   */
+  function repliedMessage(c, since, t) {
+    const n = c && c.notify && typeof c.notify === 'object' ? c.notify : {};
+    const fresh = Date.parse(n.at) >= Date.parse(since); // 読めない日時は NaN で、偽になる
+    if (fresh && n.state === 'sent') return { text: t.repliedSent, kind: 'ok' };
+    if (fresh && n.state === 'off') return { text: t.repliedOff, kind: 'ok' };
+    if (fresh && (n.state === 'failed' || n.state === 'not_attempted')) return { text: t.repliedMissed, kind: 'error' };
+    return { text: t.replied, kind: 'ok' };
   }
 
   /** 貼り付けたものに文字（text/plain）があるか。 */
@@ -1009,6 +1058,9 @@
     askStateText: askStateText,
     approvalReasonText: approvalReasonText,
     outcomeUnknown: outcomeUnknown,
+    replyLanded: replyLanded,
+    lastReplyAt: lastReplyAt,
+    repliedMessage: repliedMessage,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
     isEditableTarget: isEditableTarget,
@@ -1786,7 +1838,8 @@
         // **番号が無ければ、受け付けたとは出さない。**書いた文も画像も窓に残す。預からない。
         lockControls(d, false);
         const unknown = res.ok || outcomeUnknown(res);
-        showMsg(formMsg, unknown ? [t.sendUnknown, t.textKept] : [t.sendFailed, errorMessage(res, t), t.textKept], 'error');
+        const reason = res.ok ? t.errors.bad_response : errorMessage(res, t);
+        showMsg(formMsg, unknown ? [reason, t.sendUnknown, t.textKept] : [t.sendFailed, reason, t.textKept], 'error');
         return;
       }
 
@@ -2290,7 +2343,11 @@
       }));
     }
 
-    /** 詳細を読み直して描き直す。描けたら true。keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。 */
+    /**
+     * 詳細を読み直して描き直す。描けたらその案件、読めなければ null、ほかへ移っていて描かなかったら false。
+     * keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。
+     * okMessage は文か、読み直した案件を受けて { text, kind } を返す関数（描く前に呼ぶ）。
+     */
     async function reloadDetail(number, okMessage, focusKey, keep) {
       const generation = view.detailGeneration += 1;
       const stale = function () { return !detailOpen(number) || generation !== view.detailGeneration; };
@@ -2298,14 +2355,19 @@
       if (stale()) return false;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
         if (!keep) renderDetail(null, '');
-        return false;
+        return null;
       }
       // 一覧の行も新しい値にする
       view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
       await fillDetailNames(res.data);
       if (stale()) return false;
-      renderDetail(res.data, okMessage, focusKey);
-      return true;
+      renderDetail(res.data, typeof okMessage === 'function' ? okMessage(res.data) : okMessage, focusKey);
+      return res.data;
+    }
+
+    /** 保存できたあとの読み直し。読めなくても、保存できたこと（saved）は必ず言う。言わないと送り直される。 */
+    async function reloadSaved(number, saved, okMessage, focusKey) {
+      if (await reloadDetail(number, okMessage, focusKey) === null) sayDetail(number, [saved, t.reloadFailed]);
     }
 
     function renderDetail(c, okMessage, focusKey) {
@@ -2315,6 +2377,7 @@
       if (!c) {
         add(detailView, backBtn);
         showMsg(detailMsg, t.detailLoadFailed, 'error');
+        backBtn.focus();
         return;
       }
       const vocab = view.vocab;
@@ -2400,7 +2463,7 @@
         add(detailView, h('section', { class: 'issuepost-section issuepost-actions' },
           h('h4', { class: 'issuepost-subtitle', text: t.actionsHeading }), actions));
       }
-      if (okMessage) showMsg(detailMsg, okMessage, 'ok');
+      if (okMessage) showMsg(detailMsg, okMessage.text || okMessage, okMessage.kind || 'ok');
       const target = focusKey ? detailView.querySelector('[data-focus-key="' + focusKey + '"]') : null;
       (target || heading).focus();
     }
@@ -2420,15 +2483,17 @@
     /** 知らせかお願いを送り直す。送るのは台帳の裏の流れなので、少し待ってから結果を読み直す。 */
     async function resend(number, what, okText, failText) {
       lockControls(d, true);
-      const res = await api('PATCH', casePath(number), { json: buildPatchBody(what) });
-      if (res.ok) await delay(1500);
-      lockControls(d, false);
-      if (current !== d) return;
-      if (!res.ok) {
-        sayDetail(number, [failText, errorMessage(res, t)], 'error');
-        return;
+      try {
+        const res = await api('PATCH', casePath(number), { json: buildPatchBody(what) });
+        if (!res.ok) {
+          sayDetail(number, [failText, errorMessage(res, t)], 'error');
+          return;
+        }
+        await delay(SETTLE_MS);
+        await reloadSaved(number, okText, okText);
+      } finally {
+        lockControls(d, false);
       }
-      await reloadDetail(number, okText);
     }
 
     function replyKey(number) {
@@ -2449,39 +2514,83 @@
 
       /**
        * ほかの人が先に変えていた。いまの内容を読み直してから伝える。
-       * **読み直して描き終えるまで操作を止めたままにする。**先に解くと、古い表示のままもう一度押せる。
+       * 操作は、呼んだ側が止めたままにしておく（先に解くと、古い表示のままもう一度押せる）。
        * 書きかけの返事は replyDrafts が、承認の理由はここで戻す（承認の欄が無くなっていれば戻さない）。
        */
       async function showConflict(failed, fresh, focusKey) {
         const before = detailView.querySelector('[data-keep="approval-note"]');
         const note = before ? before.value : '';
         sayDetail(c.number, t.conflictReading);
-        let reloaded = false;
-        try {
-          reloaded = await reloadDetail(c.number, '', focusKey, true);
-        } finally {
-          lockControls(d, false);
-        }
+        const reloaded = await reloadDetail(c.number, '', focusKey, true);
         if (!detailOpen(c.number)) return;
         const after = reloaded ? detailView.querySelector('[data-keep="approval-note"]') : null;
         if (after && note) after.value = note;
         showMsg(detailMsg, [failed, reloaded ? fresh : t.conflictStale], 'error');
       }
 
+      /** 担当・承認・種別・区分を変える。**読み直して描き終えるまで操作を止めたままにする。** */
       async function patch(changes, focusKey) {
         lockControls(d, true);
-        const res = await sendPatch(changes);
-        if (!res.ok && res.code === 'case_changed') {
-          await showConflict(t.actionFailed, t.errors.case_changed, focusKey);
-          return;
+        try {
+          const res = await sendPatch(changes);
+          if (!res.ok && res.code === 'case_changed') {
+            await showConflict(t.actionFailed, t.errors.case_changed, focusKey);
+            return;
+          }
+          if (!res.ok) {
+            sayDetail(c.number, [t.actionFailed, errorMessage(res, t)], 'error');
+            return;
+          }
+          await reloadSaved(c.number, t.changed, t.changed, focusKey);
+        } finally {
+          lockControls(d, false);
         }
-        lockControls(d, false);
-        if (current !== d) return;
-        if (!res.ok) {
-          sayDetail(c.number, [t.actionFailed, errorMessage(res, t)], 'error');
-          return;
+      }
+
+      /**
+       * 状態と返事を送る。**読み直して描き終えるまで操作を止めたままにする。**先に解くと、欄に残った同じ文を
+       * もう一度送れて、返事も知らせも 2 つになる。
+       */
+      async function answer(changes) {
+        const withReply = hasOwn(changes, 'reply');
+        // 読み直した案件から、送ったあとの文を決める。savedAt は状態だけを送ったときの保存の日時
+        const saved = function (savedAt) {
+          return function (latest) { return repliedMessage(latest, withReply ? lastReplyAt(latest, person) : savedAt || latest.updated_at, t); };
+        };
+        lockControls(d, true);
+        try {
+          sayDetail(c.number, t.sending);
+          const res = await sendPatch(changes);
+          if (!res.ok && res.code === 'case_changed') {
+            await showConflict(withReply ? t.replyFailed : t.actionFailed, withReply ? t.conflictReply : t.errors.case_changed, 'status');
+            return;
+          }
+          if (res.ok) {
+            // 保存できた。待つあいだに画面を離れても、送った返事が書きかけとして戻らないよう、ここで捨てる
+            replyDrafts.delete(replyKey(c.number));
+            await delay(SETTLE_MS);
+            await reloadSaved(c.number, t.repliedSaved, saved(res.data && res.data.updated_at), 'status');
+            return;
+          }
+          if (!outcomeUnknown(res)) {
+            // 書いた返事は欄に残したまま
+            sayDetail(c.number, [withReply ? t.replyFailed : t.actionFailed, errorMessage(res, t)], 'error');
+            return;
+          }
+          // 届いたか分からない。保存の途中かもしれないので少し待ち、読み直した案件に入っているかで決める
+          sayDetail(c.number, t.replyChecking);
+          await delay(SETTLE_MS);
+          let landed = false;
+          const latest = await reloadDetail(c.number, function (got) {
+            landed = replyLanded(c, got, changes, person);
+            if (!landed) return '';
+            replyDrafts.delete(replyKey(c.number));
+            return saved('')(got);
+          }, '', true);
+          if (!landed) sayDetail(c.number, latest ? t.replyUnknown : t.replyUncheckable, 'error');
+        } finally {
+          lockControls(d, false);
         }
-        await reloadDetail(c.number, t.changed, focusKey);
       }
 
       // 種別と区分。受け取った側が付けるアプリだけに出す（ほかのアプリは、報告した人が選んだまま）
@@ -2528,45 +2637,15 @@
         });
         const send = button(t.answerSend, { small: true, primary: true });
         send.addEventListener('click', function () {
-          guard((async function () {
-            const changes = {};
-            if (statuses.length > 0 && sel.value !== c.status) changes.status = sel.value;
-            if (text.value.trim() !== '') changes.reply = text.value;
-            if (!hasOwn(changes, 'status') && !hasOwn(changes, 'reply')) {
-              showMsg(detailMsg, t.answerMissing, 'error');
-              text.focus();
-              return;
-            }
-            lockControls(d, true);
-            const res = await sendPatch(changes);
-            if (!res.ok && res.code === 'case_changed') {
-              const withReply = hasOwn(changes, 'reply');
-              await showConflict(withReply ? t.replyFailed : t.actionFailed, withReply ? t.conflictReply : t.errors.case_changed, 'status');
-              return;
-            }
-            if (outcomeUnknown(res)) {
-              // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す。
-              // **確かめ終わるまで操作を止めたままにする。**先に解くと、届いている返事をもう一度送れてしまう
-              sayDetail(c.number, t.replyChecking);
-              let checked = false;
-              try {
-                checked = await reloadDetail(c.number, '', '', true);
-              } finally {
-                lockControls(d, false);
-              }
-              sayDetail(c.number, checked ? t.replyUnknown : t.replyUncheckable, 'error');
-              return;
-            }
-            lockControls(d, false);
-            if (current !== d) return;
-            if (!res.ok) {
-              // 書いた返事は欄に残したまま
-              sayDetail(c.number, [t.replyFailed, errorMessage(res, t)], 'error');
-              return;
-            }
-            replyDrafts.delete(replyKey(c.number));
-            await reloadDetail(c.number, t.replied, 'status');
-          })());
+          const changes = {};
+          if (statuses.length > 0 && sel.value !== c.status) changes.status = sel.value;
+          if (text.value.trim() !== '') changes.reply = text.value;
+          if (!hasOwn(changes, 'status') && !hasOwn(changes, 'reply')) {
+            showMsg(detailMsg, t.answerMissing, 'error');
+            text.focus();
+            return;
+          }
+          guard(answer(changes));
         });
         out.push(h('div', { class: 'issuepost-action' },
           statuses.length > 0 ? field(t.statusLabel, sel) : null, field(t.replyLabel, text), send));

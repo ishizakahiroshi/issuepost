@@ -702,12 +702,63 @@ test('続きが残っているあいだは「ありません」と言い切ら�
 });
 
 test('届いたかどうか分からない失敗を、送れなかったことと分ける', () => {
-  for (const code of ['timeout', 'bad_response', 'ledger_timeout']) {
-    assert.equal(c.outcomeUnknown({ ok: false, code: code }), true, code);
+  // 通信が途中で切れたとき（network）も、台帳には保存されていることがある
+  for (const code of ['network', 'timeout', 'bad_response', 'ledger_timeout', 'ledger_unreachable']) {
+    assert.equal(c.outcomeUnknown({ ok: false, status: 0, code: code }), true, code);
   }
-  for (const code of ['network', 'ledger_unavailable', 'invalid_request', 'redirected', '']) {
-    assert.equal(c.outcomeUnknown({ ok: false, code: code }), false, code);
+  // 前段が返す、語の無い 502 と 504
+  for (const status of [502, 504]) assert.equal(c.outcomeUnknown({ ok: false, status: status, code: '' }), true, String(status));
+  for (const [status, code] of [[503, 'ledger_unavailable'], [503, ''], [500, ''], [400, 'invalid_request'], [409, 'case_changed'], [401, ''], [413, ''], [0, 'redirected'], [302, 'redirected']]) {
+    assert.equal(c.outcomeUnknown({ ok: false, status: status, code: code }), false, status + ' ' + code);
   }
   assert.equal(c.outcomeUnknown({ ok: true, code: '' }), false);
   assert.equal(c.outcomeUnknown(null), false);
+});
+
+test('replyLanded は、本人の同じ文の返事が増えたときだけ「入っていた」とする', () => {
+  const r = (who, body) => ({ author_ref: who, body: body });
+  const before = { status: 'new', replies: [r('u-3001', '直しました'), r('u-1001', '確認します')] };
+  const after = (...added) => ({ status: 'done', replies: before.replies.concat(added) });
+  const sent = { status: 'done', reply: '直しました' };
+  assert.equal(c.replyLanded(before, after(r('u-3001', '直しました')), sent, 'u-3001'), true);
+  // 前からある同じ文・別の人の同じ文・違う文は数えない
+  assert.equal(c.replyLanded(before, after(), sent, 'u-3001'), false);
+  assert.equal(c.replyLanded(before, after(r('u-1001', '直しました')), sent, 'u-3001'), false);
+  assert.equal(c.replyLanded(before, after(r('u-3001', '直しました。')), sent, 'u-3001'), false);
+  // 状態だけを送ったとき
+  assert.equal(c.replyLanded(before, { status: 'done' }, { status: 'done' }, 'u-3001'), true);
+  assert.equal(c.replyLanded(before, { status: 'new' }, { status: 'done' }, 'u-3001'), false);
+  // だれが見ているか分からない・読み直せていないなら、入っていたと言わない
+  assert.equal(c.replyLanded(before, after(r('', '直しました')), sent, ''), false);
+  assert.equal(c.replyLanded(before, { status: 'done' }, { status: 'done' }, ''), false);
+  assert.equal(c.replyLanded(before, null, sent, 'u-3001'), false);
+});
+
+test('repliedMessage は、今回の保存より後の結果だけで文を変える', () => {
+  const since = '2026-12-04T05:40:33Z';
+  const later = '2026-12-04T05:40:34Z';
+  const say = (state, at) => c.repliedMessage({ notify: { state: state, at: at } }, since, t);
+  assert.deepEqual(say('sent', later), { text: t.repliedSent, kind: 'ok' });
+  assert.deepEqual(say('sent', since), { text: t.repliedSent, kind: 'ok' });
+  assert.deepEqual(say('off', later), { text: t.repliedOff, kind: 'ok' });
+  assert.deepEqual(say('failed', later), { text: t.repliedMissed, kind: 'error' });
+  assert.deepEqual(say('not_attempted', later), { text: t.repliedMissed, kind: 'error' });
+  // 前の知らせの結果が残っているだけ・結果が 1 つも無い（送る相手がいない・知らせを止めた台帳）・読めない日時
+  const plain = { text: t.replied, kind: 'ok' };
+  assert.deepEqual(say('failed', '2026-12-04T05:40:32Z'), plain);
+  assert.deepEqual(say('sent', ''), plain);
+  assert.deepEqual(c.repliedMessage({}, since, t), plain);
+  assert.deepEqual(c.repliedMessage(null, since, t), plain);
+  assert.deepEqual(c.repliedMessage({ notify: { state: 'sent', at: later } }, '', t), plain);
+  // 結果が出ないこともあるので、出ると約束しない。どの文も、送れたことを先に言う
+  assert.ok(!t.replied.includes('届きます'));
+  for (const s of [t.replied, t.repliedSent, t.repliedOff, t.repliedMissed, t.repliedSaved]) assert.ok(s.startsWith('送りました。'), s);
+});
+
+test('lastReplyAt は本人の最後の返事の日時', () => {
+  const replies = [{ author_ref: 'u-1', replied_at: 'A' }, { author_ref: 'u-2', replied_at: 'B' }, { author_ref: 'u-1', replied_at: 'C' }, { author_ref: 'u-3', replied_at: 'D' }, null];
+  assert.equal(c.lastReplyAt({ replies: replies }, 'u-1'), 'C');
+  assert.equal(c.lastReplyAt({ replies: replies }, 'u-9'), '');
+  assert.equal(c.lastReplyAt({ replies: replies }, ''), '');
+  assert.equal(c.lastReplyAt(null, 'u-1'), '');
 });
