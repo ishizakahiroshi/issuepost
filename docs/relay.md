@@ -44,6 +44,8 @@
      `POST /v1/cases/{番号}/attachments` だけ。それ以外は 415
 8. **人ごとの応答に `Cache-Control: no-store` と `Vary: Cookie` を付ける**（部品のファイル 2 つ以外のすべて）。
    台帳が何も付けなくても、アプリの前に CDN や共有キャッシュがあると、ある人の一覧や設定が別の人へ返りうる
+9. **ログインの状態を読んだら、台帳へ送る前にセッションを手放す。**PHP の標準のセッションのように、開いている
+   あいだ同じ人のほかの要求を待たせる仕組みでは、握ったままだと、台帳の応答を待つあいだアプリの画面も止まる
 
 ### 人の識別子は、同じ顧客のアプリのあいだで同じにする
 
@@ -173,7 +175,8 @@ mux.Handle("/kaizen/", h)
 ```php
 <?php
 // 中継の口の見本。合言葉は環境から取り、ブラウザへは出さない。
-session_start();
+// 読んだらすぐ閉じる。開いたままだと、台帳の応答を待つあいだ、同じ人のアプリの画面も待たされる。
+session_start(); $user = $_SESSION['user'] ?? null; session_write_close();  // アプリのログインの状態
 const LEDGER = 'https://ledger.example.com';
 const BASE = '/kaizen';
 const APP_ORIGIN = 'https://app-one.example.com';         // アプリ自身の起点
@@ -204,7 +207,6 @@ if ($method !== 'GET' && $method !== 'HEAD') {            // よそのサイト�
   if ($type !== 'application/json' && !($type === 'multipart/form-data' && $attach)) fail(415, 'unsupported_media_type');
 }
 $public = preg_match('#^/v1/component\.(js|css)$#', $rest) === 1;
-$user = $_SESSION['user'] ?? null;                        // アプリのログインの状態
 if (!$public && (!$user || trim((string)($user['id'] ?? '')) === '')) fail(401, 'not_signed_in');  // 空の識別子も
 $body = file_get_contents('php://input', false, null, 0, MAX_BODY + 1);
 if (strlen($body) > MAX_BODY) fail(413, 'request_too_large');
