@@ -264,6 +264,9 @@ type Approvals struct {
 // Validate は issuepost が足した項目を検証する。
 // 共通部分の検証がすべて通ったあとで config.Decode から呼ばれる。
 func (c *Config) Validate() error {
+	if err := c.rejectSampleKeys(); err != nil {
+		return err
+	}
 	if err := c.Database.Validate(); err != nil {
 		return err
 	}
@@ -286,6 +289,25 @@ func (c *Config) Validate() error {
 		return err
 	}
 	return c.indexScopes()
+}
+
+// sampleKeyPrefix は、見本の設定（config.example.toml）の合言葉の始まり。
+const sampleKeyPrefix = "replace-me"
+
+// rejectSampleKeys は、見本の合言葉のままなら起動を断る。
+//
+// 見本は公開されているので、1 つでも書き換え忘れると、誰でも知っている値で案件を読み書きできる。
+// 長さは足りているので、共通部分の検査は通ってしまう。
+func (c *Config) rejectSampleKeys() error {
+	for i := range c.Apps {
+		for j, k := range c.Apps[i].Keys {
+			if strings.HasPrefix(k, sampleKeyPrefix) {
+				// 値は出さない。起動失敗のログは人の目に残る。
+				return fmt.Errorf("apps[%d](%s).keys[%d] が見本の設定の値のまま。openssl rand -base64 32 などで作った値にする", i, c.Apps[i].Name, j)
+			}
+		}
+	}
+	return nil
 }
 
 // validateLabels は画面の言葉を検証する。

@@ -1,8 +1,11 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -100,20 +103,31 @@ func TestDecodeExample(t *testing.T) {
 func TestExampleFileLoads(t *testing.T) {
 	path := filepath.Join("..", "..", "config.example.toml")
 	var raw Config
-	err := config.Load(path, &raw)
-	if err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") {
-		t.Fatalf("雛形の鍵のままで起動できてしまう: %v", err)
+	if err := config.Load(path, &raw); err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") {
+		t.Fatalf("雛形のままで起動できてしまう: %v", err)
 	}
 
 	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("%s が読めない: %v", path, err)
 	}
+	// 合言葉も見本のままでは起動しない（下の試験）ので、合成の値に差し替える。
+	src = regexp.MustCompile(`keys(\s*)= \["replace-me-[^"]*"\]`).ReplaceAllFunc(src, func(m []byte) []byte {
+		sum := sha256.Sum256(m)
+		return []byte(`keys = ["` + hex.EncodeToString(sum[:]) + `"]`)
+	})
 	const sample = `key_base64 = "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="`
 	if !strings.Contains(string(src), sample) {
 		t.Fatal("雛形の鍵の行が見つからない")
 	}
 	// 合成の 32 バイト（"synthetic-key-for-tests-only-32b"）に差し替える。
+	keysOnly := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(keysOnly, src, 0o600); err != nil {
+		t.Fatalf("写しを書けない: %v", err)
+	}
+	if err := config.Load(keysOnly, &raw); err == nil || !strings.Contains(err.Error(), "notify.keys[0]") {
+		t.Fatalf("雛形の暗号の鍵のままで起動できてしまう: %v", err)
+	}
 	replaced := strings.Replace(string(src), sample, `key_base64 = "c3ludGhldGljLWtleS1mb3ItdGVzdHMtb25seS0zMmI="`, 1)
 	copyPath := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(copyPath, []byte(replaced), 0o600); err != nil {
@@ -144,6 +158,26 @@ func TestExampleFileLoads(t *testing.T) {
 	}
 	if cfg.Label("ja", "bug") == "bug" {
 		t.Error("雛形の言葉が読めていない")
+	}
+}
+
+// 見本の合言葉は公開されている。1 つでも書き換え忘れたら起動しない（どのアプリのものかは伝え、値は出さない）。
+func TestSampleAppKeysAreRejected(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "config.example.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := regexp.MustCompile(`"replace-me-with-a[^"]*"|"replace-me-with-openssl[^"]*"`).FindAllString(string(src), -1)
+	if len(samples) != 3 {
+		t.Fatalf("雛形の合言葉が %d 個見つかった（3 個のはず）", len(samples))
+	}
+	for _, sample := range samples {
+		_, err := decode(t, strings.Replace(exampleTOML, `"`+keyConsole+`"`, sample, 1))
+		if err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") || !strings.Contains(err.Error(), "operator_console") {
+			t.Errorf("見本の合言葉のままで起動できてしまう: %v", err)
+		} else if strings.Contains(err.Error(), "replace-me") {
+			t.Errorf("合言葉の値がエラー文に出ている: %v", err)
+		}
 	}
 }
 
