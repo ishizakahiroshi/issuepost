@@ -162,11 +162,25 @@ func Open(d Database) (*Store, error) {
 }
 
 // Ping は実際に繋がるかを確かめる。
+//
+// 理由は、パスワード違いと停止を見分けられるだけを出す。**元のエラー文は出さない**
+// （接続先と利用者名が入っている）。
 func (s *Store) Ping(ctx context.Context) error {
-	if err := s.db.PingContext(ctx); err != nil {
-		return fmt.Errorf("store: データベースへ繋がらない")
+	err := s.db.PingContext(ctx)
+	if err == nil {
+		return nil
 	}
-	return nil
+	var (
+		me *mysql.MySQLError
+		ne net.Error
+	)
+	switch {
+	case errors.As(err, &me):
+		return fmt.Errorf("store: データベースへ繋がらない（MariaDB のエラー番号 %d。1045 なら user か password、1049 なら name を確かめる）", me.Number)
+	case errors.As(err, &ne):
+		return fmt.Errorf("store: データベースへ繋がらない（サーバーに届かない。host と port、MariaDB が動いているかを確かめる）")
+	}
+	return fmt.Errorf("store: データベースへ繋がらない")
 }
 
 // Close は接続を閉じる。

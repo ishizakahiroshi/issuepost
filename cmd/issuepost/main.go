@@ -65,9 +65,17 @@ func main() {
 	// 受け口だけ開いていると、呼ぶ側から見て「動いているのに毎回失敗する」になる。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err = st.Ping(ctx)
+	var missing []string
+	if err == nil {
+		missing, _ = st.MissingSchema(ctx) // 引けなくても起動は止めない（知らせるだけの確認）
+	}
 	cancel()
 	if err != nil {
 		std.Fatalf("起動を中止する: %v", err)
+	}
+	for _, file := range missing {
+		// 起動は続ける。足りない列に触らない口は動く。
+		std.Printf("データベースに %s が流されていない。流すまで、書き込みの一部が ledger_unavailable になる", file)
 	}
 
 	// 添付の置き場。設定に無ければ nil のままで、添付の口だけが動かない。
