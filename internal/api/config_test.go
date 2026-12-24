@@ -271,6 +271,22 @@ tenant = ["*"]
 			strings.Replace(exampleTOML, `values = ["bug", "request", "question", "note"]`, `values = []`, 1),
 		},
 		{
+			"種別が表の列（32 文字）より長い",
+			strings.Replace(exampleTOML, `values = ["bug",`, `values = ["`+strings.Repeat("k", 33)+`", "bug",`, 1),
+		},
+		{
+			"承認状態に改行がある",
+			strings.Replace(exampleTOML, `"rejected", "on_hold"]`, `"rejected", "on_hold", "a\nb"]`, 1),
+		},
+		{
+			"案件を入れる source が、番号に使えない文字",
+			strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["アプリ"]`, 1),
+		},
+		{
+			"案件を入れる source が、表の列（100 文字）より長い",
+			strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["`+strings.Repeat("a", 101)+`"]`, 1),
+		},
+		{
 			"データベースの名前が空",
 			strings.Replace(exampleTOML, `name     = "issuepost"`, `name     = ""`, 1),
 		},
@@ -335,5 +351,14 @@ func TestScopeMatching(t *testing.T) {
 	single := &Scope{App: "c", Source: []string{"app_one"}, Tenant: []string{"tenant_a"}}
 	if v, ok := single.DefaultTenant(); !ok || v != "tenant_a" {
 		t.Errorf("顧客が 1 つならそれになるはず: %q %v", v, ok)
+	}
+}
+
+// 表の列の長さちょうどの値は、起動できる。
+func TestVocabularyAtColumnLimitPasses(t *testing.T) {
+	toml := strings.Replace(exampleTOML, `values = ["bug",`, `values = ["`+strings.Repeat("種", 32)+`", "bug",`, 1)
+	toml = strings.Replace(toml, `source = ["app_one"]`, `source = ["`+strings.Repeat("a", 100)+`"]`, 1)
+	if _, err := decode(t, toml); err != nil {
+		t.Errorf("保存できる長さなのに起動しない: %v", err)
 	}
 }

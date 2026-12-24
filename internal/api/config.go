@@ -12,6 +12,7 @@ package api
 import (
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ishizakahiroshi/doorpost/config"
 
@@ -115,6 +116,22 @@ type Scope struct {
 // maxCategoryRunes は区分の識別子の長さの上限（cases.category の列の長さ）。
 const maxCategoryRunes = 64
 
+// maxVocabRunes は種別・状態・承認状態の識別子の長さの上限（cases の 3 つの列の長さ）。
+const maxVocabRunes = 32
+
+// maxSourceBytes は source の長さの上限（cases.source の列の長さ。ASCII だけ）。
+const maxSourceBytes = 100
+
+// isSourceName は、source が表に入る形（空白の無い ASCII・100 文字まで）かを見る。番号の接頭辞にもなる。
+func isSourceName(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if v[i] <= ' ' || v[i] > '~' {
+			return false
+		}
+	}
+	return v != "" && len(v) <= maxSourceBytes
+}
+
 // maxAttachmentDays は添付の期限に書ける日数の上限。桁の書き間違いを起動時に止める。
 const maxAttachmentDays = 3650
 
@@ -124,13 +141,8 @@ func (s *Scope) validateOptions(label string) error {
 		return fmt.Errorf("%s.attachment_days_after_close は 0〜%d にする（0 は期限で消さない）", label, maxAttachmentDays)
 	}
 	if len(s.Categories) > 0 {
-		if err := checkVocabulary(label+".categories", s.Categories); err != nil {
+		if err := checkVocabulary(label+".categories", s.Categories, maxCategoryRunes); err != nil {
 			return err
-		}
-		for _, v := range s.Categories {
-			if len([]rune(v)) > maxCategoryRunes || !isPrintable(v) {
-				return fmt.Errorf("%s.categories に使えない値がある: %q", label, v)
-			}
 		}
 	}
 	if len(s.Categories) > 0 || s.AttachmentDaysAfterClose > 0 {
@@ -145,7 +157,7 @@ func (s *Scope) validateOptions(label string) error {
 // validateKinds は範囲に書いた種別を、全体の種別の一覧と突き合わせる。
 func (s *Scope) validateKinds(label string, kinds Kinds) error {
 	if len(s.Kinds) > 0 {
-		if err := checkVocabulary(label+".kinds", s.Kinds); err != nil {
+		if err := checkVocabulary(label+".kinds", s.Kinds, maxVocabRunes); err != nil {
 			return err
 		}
 		if err := checkSubset(label+".kinds", s.Kinds, kinds.Values); err != nil {
@@ -404,6 +416,9 @@ func (c *Config) indexScopes() error {
 		if err := s.validateKinds(fmt.Sprintf("scopes[%d]", i), c.Kinds); err != nil {
 			return err
 		}
+		if src, ok := s.IntakeSource(); ok && !isSourceName(src) {
+			return fmt.Errorf("scopes[%d].source は空白の無い ASCII の %d 文字までにする: %q", i, maxSourceBytes, src)
+		}
 		if src, ok := s.IntakeSource(); ok && s.AttachmentDaysAfterClose > 0 {
 			// 同じ source に 2 つの期限があると、どちらで消えるかが並び順で決まってしまう。
 			if daysBySource[src] {
@@ -526,7 +541,7 @@ func (k Kinds) Has(v string) bool { return contains(k.Values, v) }
 func (k Kinds) NeedsApproval(v string) bool { return contains(k.RequiresApproval, v) }
 
 func (k Kinds) validate() error {
-	if err := checkVocabulary("kinds.values", k.Values); err != nil {
+	if err := checkVocabulary("kinds.values", k.Values, maxVocabRunes); err != nil {
 		return err
 	}
 	return checkSubset("kinds.requires_approval", k.RequiresApproval, k.Values)
@@ -542,7 +557,7 @@ func (s Statuses) Has(v string) bool { return contains(s.Values, v) }
 func (s Statuses) IsTerminal(v string) bool { return contains(s.Terminal, v) }
 
 func (s Statuses) validate() error {
-	if err := checkVocabulary("statuses.values", s.Values); err != nil {
+	if err := checkVocabulary("statuses.values", s.Values, maxVocabRunes); err != nil {
 		return err
 	}
 	if err := checkSubset("statuses.open", s.Open, s.Values); err != nil {
@@ -581,7 +596,7 @@ func (s Statuses) validate() error {
 }
 
 func (a Approvals) validate() error {
-	if err := checkVocabulary("approval_states.values", a.Values); err != nil {
+	if err := checkVocabulary("approval_states.values", a.Values, maxVocabRunes); err != nil {
 		return err
 	}
 	if !contains(a.Values, a.Initial) {
@@ -607,7 +622,11 @@ func (a Approvals) For(needsApproval bool) string {
 	return a.InitialFree
 }
 
-func checkVocabulary(label string, values []string) error {
+// checkVocabulary は識別子の一覧を検証する。maxRunes は、保存する列の長さ。
+//
+// **列に入らない値は起動時に止める。**通すと、その値の案件だけが毎回保存に失敗し、
+// 運用ログからは設定が原因だと分からない。
+func checkVocabulary(label string, values []string, maxRunes int) error {
 	if len(values) == 0 {
 		return fmt.Errorf("%s が空", label)
 	}
@@ -618,6 +637,9 @@ func checkVocabulary(label string, values []string) error {
 		}
 		if seen[v] {
 			return fmt.Errorf("%s に重複がある: %s", label, v)
+		}
+		if utf8.RuneCountInString(v) > maxRunes || !isPrintable(v) {
+			return fmt.Errorf("%s に使えない値がある（%d 文字まで・改行や見えない文字は不可）: %q", label, maxRunes, v)
 		}
 		seen[v] = true
 	}
