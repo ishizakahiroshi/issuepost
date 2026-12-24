@@ -605,6 +605,35 @@
   object-fit: cover;
 }
 
+/* 送れなかった画像。絵・名前・理由を 1 行ずつ */
+.issuepost .issuepost-failed-images {
+  margin: 12px 0;
+}
+
+.issuepost .issuepost-failed-images li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.issuepost .issuepost-failed-images li + li {
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-failed-images .issuepost-thumb {
+  flex: 0 0 auto;
+}
+
+.issuepost .issuepost-failed-image {
+  min-width: 0;
+  font-size: 14px;
+}
+
+.issuepost .issuepost-failed-image .issuepost-note {
+  display: block;
+  margin-top: 0;
+}
+
 .issuepost .issuepost-thumb-remove {
   position: absolute;
   top: 2px;

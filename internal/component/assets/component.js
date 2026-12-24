@@ -95,6 +95,14 @@
       sendingImages: '画像を送っています（{i} / {n}）…',
       received: '受け付けました。番号は {number} です。',
       receivedImagesFailed: '番号 {number} は受け付けました。画像 {failed} 枚は送れませんでした。',
+      // 案件は受け付けられたが、画像だけ届かなかったとき
+      imagesFailedAlt: '送れなかった画像 {i}',
+      imagesResend: '画像だけもう一度送る',
+      imagesResendHint: 'この窓を閉じると、画像は送り直せません。',
+      imagesChecking: '届いている画像が無いか、確かめています…',
+      imagesCheckFailed: '画像が届いているかを確かめられなかったので、まだ送り直していません。',
+      imageStoreFailed: '画像の置き場へ保存できませんでした。しばらくしてから、もう一度送ってください。',
+      imageUnknown: '届いたかどうか分かりません。送り直すときに確かめます。',
       openList: '一覧で見る',
       // 報告の窓の見出しの右（× の左）。書く前にも、これまでの案件をすぐ開けるように
       headList: '📋 これまでの一覧',
@@ -279,6 +287,8 @@
         role_required: 'この操作をする権限がありません。',
         nothing_to_resend: '送り直せる知らせがありません。',
         file_too_large: '画像が大きすぎます。',
+        unsupported_file_type: 'png・jpeg・webp の画像ではないため、付けられません。',
+        too_many_files: 'この案件に付けられる枚数を超えています。',
         attachment_store_full: '画像の置き場がいっぱいです。',
         attachments_not_configured: 'この台帳は画像を受け付けない設定です。',
         endpoint_not_allowed: 'この URL は受け取り先に登録できません。',
@@ -680,6 +690,47 @@
       return count(after) > count(before);
     }
     return hasOwn(changes, 'status') && after.status === changes.status;
+  }
+
+  /** 台帳が画像を受け付ける設定か。受け付けない台帳は、語彙の枚数を 0 で返す（前の版の台帳には欄が無い）。 */
+  function takesImages(vocab) {
+    return !(vocab && vocab.attachments && vocab.attachments.max_files === 0);
+  }
+
+  /**
+   * 送れなかった画像を、そのまま送り直して届く見込みがあるか。大きさ・種類・枚数で断られたものは、何度送っても同じ。
+   * attachments_not_configured は、置き場の設定が無いときだけでなく、置き場へ一時的に書けなかったときにも返る。
+   */
+  function imageResendable(res, vocab) {
+    if (!takesImages(vocab)) return false;
+    const code = res && typeof res.code === 'string' ? res.code : '';
+    if (['file_too_large', 'unsupported_file_type', 'too_many_files'].indexOf(code) >= 0) return false;
+    return !(res && res.status === 413 && code === '');
+  }
+
+  /** 画像が送れなかった理由。 */
+  function imageFailText(res, vocab, t) {
+    if (res && res.code === 'attachments_not_configured' && takesImages(vocab)) return t.imageStoreFailed;
+    return outcomeUnknown(res) ? t.imageUnknown : errorMessage(res, t);
+  }
+
+  /**
+   * 届いたか分からなかった画像のうち、台帳に入っていたもの。大きさが同じで、送れたと分かっている添付（knownIds）でも
+   * 消した添付でもないものを、1 件につき 1 枚あてる。名前は台帳が整えるので見ない。返すのは [{ item, id }]。
+   */
+  function landedImages(items, attachments, knownIds) {
+    const used = (knownIds || []).map(String);
+    const out = [];
+    (items || []).forEach(function (item) {
+      const hit = (attachments || []).filter(function (a) {
+        return a && a.id !== undefined && a.id !== null && used.indexOf(String(a.id)) < 0 &&
+          a.deleted !== true && !a.deleted_at && a.size_bytes === item.file.size;
+      })[0];
+      if (!hit) return;
+      used.push(String(hit.id));
+      out.push({ item: item, id: String(hit.id) });
+    });
+    return out;
   }
 
   /** 本人が最後に書いた返事の日時。無ければ空。 */
@@ -1096,6 +1147,10 @@
     approvalReasonText: approvalReasonText,
     outcomeUnknown: outcomeUnknown,
     replyLanded: replyLanded,
+    takesImages: takesImages,
+    imageResendable: imageResendable,
+    imageFailText: imageFailText,
+    landedImages: landedImages,
     lastReplyAt: lastReplyAt,
     repliedMessage: repliedMessage,
     clipboardHasText: clipboardHasText,
@@ -1593,7 +1648,8 @@
     if (!d) return Promise.resolve();
     listLink.addEventListener('click', function () { closeDialog(); guard(openListDialog()); });
     let limits = limitsFrom(null);
-    const state = { files: [], sent: false };
+    // failed は送れなかった画像、landed は送れた添付の id（送ったあとに使う）
+    const state = { files: [], sent: false, failed: [], landed: [] };
     const urls = new Map();
     const features = Array.isArray(o.featureIds)
       ? o.featureIds.filter(function (f) { return f && typeof f.id === 'string' && f.id !== ''; })
@@ -1986,27 +2042,82 @@
 
       // 案件は受け付けられた。閉じても書きかけに残さない（残すと、同じことを 2 件送らせることになる）
       state.sent = true;
-      let failed = 0;
-      for (let i = 0; i < state.files.length; i++) {
-        showMsg(formMsg, fmt(t.sendingImages, { i: i + 1, n: state.files.length }));
-        const fd = new FormData();
-        fd.append('file', state.files[i], fileNameFor(state.files[i], i));
-        const r = await api('POST', casePath(number, 'attachments'), { form: fd, timeout: UPLOAD_TIMEOUT_MS });
-        if (!r.ok || !r.data || r.data.id === undefined || r.data.id === null) failed += 1;
-      }
+      state.failed = await sendImages(number, state.files.map(function (file, i) { return { file: file, name: fileNameFor(file, i) }; }));
       lockControls(d, false); // 見出しの「これまでの一覧」も、また押せるようにする
-      showDone(number, failed);
+      showDone(number);
     }
 
-    function showDone(number, failed) {
+    /** 画像を 1 枚ずつ送る。送れなかったものを、応答（res）を付けて返す。 */
+    async function sendImages(number, items) {
+      const failed = [];
+      for (let i = 0; i < items.length; i++) {
+        showMsg(formMsg, fmt(t.sendingImages, { i: i + 1, n: items.length }));
+        const fd = new FormData();
+        fd.append('file', items[i].file, items[i].name);
+        const r = await api('POST', casePath(number, 'attachments'), { form: fd, timeout: UPLOAD_TIMEOUT_MS });
+        if (r.ok && r.data && r.data.id !== undefined && r.data.id !== null) state.landed.push(String(r.data.id));
+        else failed.push({ file: items[i].file, name: items[i].name, res: r.ok ? { ok: false, status: r.status, code: 'bad_response' } : r });
+      }
+      return failed;
+    }
+
+    /**
+     * 送れなかった画像だけを送り直す（案件は増えない）。届いたか分からないものがあれば、先に案件を読んで、
+     * 入っていたものは外す。**読めなければ送らない。**確かめずに送ると、同じ画像が 2 枚になる。
+     */
+    async function resendImages(number) {
+      if (d.busy) return;
+      lockControls(d, true);
+      let shown = false;
+      try {
+        let items = state.failed.filter(function (x) { return imageResendable(x.res, vocabNow); });
+        const others = state.failed.filter(function (x) { return items.indexOf(x) < 0; });
+        const unknown = items.filter(function (x) { return outcomeUnknown(x.res); });
+        if (unknown.length > 0) {
+          showMsg(formMsg, t.imagesChecking);
+          const res = await api('GET', casePath(number));
+          if (!res.ok || !res.data || !Array.isArray(res.data.attachments)) {
+            showMsg(formMsg, [t.imagesCheckFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+            return;
+          }
+          const landed = landedImages(unknown, res.data.attachments, state.landed);
+          landed.forEach(function (x) { state.landed.push(x.id); });
+          items = items.filter(function (x) { return !landed.some(function (y) { return y.item === x; }); });
+        }
+        state.failed = others.concat(await sendImages(number, items));
+        shown = true;
+      } finally {
+        lockControls(d, false);
+      }
+      if (shown) showDone(number);
+    }
+
+    function showDone(number) {
+      const failed = state.failed;
       showMsg(formMsg, '');
       d.body.textContent = '';
       d.footer.textContent = '';
-      d.body.appendChild(h('div', { class: 'issuepost-result' + (failed > 0 ? ' issuepost-msg-error' : ' issuepost-msg-ok'), role: failed > 0 ? 'alert' : 'status' },
-        h('p', { class: 'issuepost-result-main', text: attachmentResultMessage(number, failed, t) })));
-      const closeBtn = button(t.close, { primary: true, onclick: function () { closeDialog(); } });
+      d.body.appendChild(h('div', { class: 'issuepost-result' + (failed.length > 0 ? ' issuepost-msg-error' : ' issuepost-msg-ok'), role: failed.length > 0 ? 'alert' : 'status' },
+        h('p', { class: 'issuepost-result-main', text: attachmentResultMessage(number, failed.length, t) })));
+      let again = null;
+      if (failed.length > 0) {
+        d.body.appendChild(h('ul', { class: 'issuepost-failed-images' }, failed.map(function (x, i) {
+          const img = h('img', { alt: fmt(t.imagesFailedAlt, { i: i + 1 }) });
+          showThumb(img, x.file);
+          return h('li', null,
+            h('span', { class: 'issuepost-thumb' }, img),
+            h('span', { class: 'issuepost-failed-image' },
+              h('span', { text: x.name }),
+              h('span', { class: 'issuepost-note', text: imageFailText(x.res, vocabNow, t) })));
+        })));
+        if (failed.some(function (x) { return imageResendable(x.res, vocabNow); })) {
+          again = button(t.imagesResend, { primary: true, onclick: function () { guard(resendImages(number)); } });
+          add(d.body, [again, h('p', { class: 'issuepost-note', text: t.imagesResendHint })]);
+        }
+      }
+      const closeBtn = button(t.close, { primary: !again, onclick: function () { closeDialog(); } });
       add(d.footer, [button(t.openList, { onclick: function () { closeDialog(); guard(openListDialog()); } }), closeBtn]);
-      closeBtn.focus();
+      (again || closeBtn).focus();
     }
 
     refreshControls();

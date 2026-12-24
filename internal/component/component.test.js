@@ -790,6 +790,42 @@ test('repliedMessage は、今回の保存より後の結果だけで文を変�
   for (const s of [t.replied, t.repliedSent, t.repliedOff, t.repliedMissed, t.repliedSaved]) assert.ok(s.startsWith('送りました。'), s);
 });
 
+test('送れなかった画像のうち、送り直して届く見込みのあるものだけを送り直す', () => {
+  const on = { attachments: { max_files: 5, max_file_bytes: 10 * MB } };
+  const off = { attachments: { max_files: 0, max_file_bytes: 0 } };
+  const res = (status, code) => ({ ok: false, status: status, code: code });
+  for (const r of [res(413, 'file_too_large'), res(415, 'unsupported_file_type'), res(409, 'too_many_files'), res(413, '')]) {
+    assert.equal(c.imageResendable(r, on), false, r.status + ' ' + r.code);
+  }
+  // attachments_not_configured は、置き場へ一時的に書けなかったときにも返る。設定が無いかは語彙の枚数で分かる
+  const store = res(503, 'attachments_not_configured');
+  assert.equal(c.imageResendable(store, on), true);
+  assert.equal(c.imageResendable(store, {}), true); // 欄の無い前の版の台帳
+  assert.equal(c.imageResendable(store, off), false);
+  assert.equal(c.imageFailText(store, on, t), t.imageStoreFailed);
+  assert.equal(c.imageFailText(store, off, t), t.errors.attachments_not_configured);
+  for (const r of [res(0, 'network'), res(0, 'timeout'), res(503, 'ledger_unavailable'), res(507, 'attachment_store_full')]) {
+    assert.equal(c.imageResendable(r, on), true, r.code);
+  }
+  assert.equal(c.imageFailText(res(0, 'timeout'), on, t), t.imageUnknown);
+  assert.equal(c.imageFailText(res(409, 'too_many_files'), on, t), t.errors.too_many_files);
+  assert.equal(c.imageFailText(res(415, 'unsupported_file_type'), on, t), t.errors.unsupported_file_type);
+});
+
+test('landedImages は、届いていた画像を大きさで見分け、1 件につき 1 枚だけあてる', () => {
+  const item = (size) => ({ file: file('image/png', size) });
+  const [a, b, d] = [item(10), item(10), item(20)];
+  const list = [
+    { id: '1', size_bytes: 10 }, // 送れたと分かっている分
+    { id: '2', size_bytes: 10, filename: 'renamed.png' },
+    { id: '3', size_bytes: 20, deleted_at: '2026-12-04T05:40:33Z' },
+  ];
+  assert.deepEqual(c.landedImages([a, b, d], list, ['1']), [{ item: a, id: '2' }]);
+  assert.deepEqual(c.landedImages([a, b, d], list, ['1', '2']), []);
+  assert.deepEqual(c.landedImages([a, b], [{ id: 2, size_bytes: 10 }, { id: 4, size_bytes: 10 }], []).map((x) => x.id), ['2', '4']);
+  assert.deepEqual(c.landedImages([a], null, null), []);
+});
+
 test('lastReplyAt は本人の最後の返事の日時', () => {
   const replies = [{ author_ref: 'u-1', replied_at: 'A' }, { author_ref: 'u-2', replied_at: 'B' }, { author_ref: 'u-1', replied_at: 'C' }, { author_ref: 'u-3', replied_at: 'D' }, null];
   assert.equal(c.lastReplyAt({ replies: replies }, 'u-1'), 'C');
