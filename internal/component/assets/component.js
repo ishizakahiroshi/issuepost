@@ -184,6 +184,8 @@
       actionFailed: '変えられませんでした。',
       replyFailed: '送れませんでした。書いた返事は残っています。',
       replyUnknown: '届いたかどうか分かりません。上の状態と返事を確かめて、入っていなければもう一度送ってください。書いた返事は残っています。',
+      replyChecking: '届いたかどうか分かりません。確かめています…',
+      replyUncheckable: '届いたかどうかを確かめられませんでした。もう一度送ると、同じ返事が 2 つになるかもしれません。少し待ってから一覧に戻って開き直し、入っていないことを確かめてから送ってください。書いた返事は残っています。',
       replyRestored: '前に書きかけた返事を戻しました。',
       // 「誰待ち」の見せ方。台帳の語彙が waiting_label を返せばそちらを使う。
       waiting: { us: '運営側', them: '業務側', none: '—' },
@@ -2170,20 +2172,22 @@
       }));
     }
 
-    async function reloadDetail(number, okMessage, focusKey) {
+    /** 詳細を読み直して描き直す。描けたら true。keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。 */
+    async function reloadDetail(number, okMessage, focusKey, keep) {
       const generation = view.detailGeneration += 1;
       const stale = function () { return current !== d || view.openNumber !== number || detailView.hidden || generation !== view.detailGeneration; };
       const res = await api('GET', casePath(number));
-      if (stale()) return;
+      if (stale()) return false;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
-        renderDetail(null, '');
-        return;
+        if (!keep) renderDetail(null, '');
+        return false;
       }
       // 一覧の行も新しい値にする
       view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
       await fillDetailNames(res.data);
-      if (stale()) return;
+      if (stale()) return false;
       renderDetail(res.data, okMessage, focusKey);
+      return true;
     }
 
     function renderDetail(c, okMessage, focusKey) {
@@ -2391,14 +2395,23 @@
             }
             lockControls(d, true);
             const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
-            lockControls(d, false);
-            if (current !== d) return;
             if (outcomeUnknown(res)) {
-              // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す
-              await reloadDetail(c.number, '');
-              if (current === d && view.openNumber === c.number && !detailView.hidden) showMsg(detailMsg(), t.replyUnknown, 'error');
+              // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す。
+              // **確かめ終わるまで操作を止めたままにする。**先に解くと、届いている返事をもう一度送れてしまう
+              showMsg(detailMsg(), t.replyChecking);
+              let checked = false;
+              try {
+                checked = await reloadDetail(c.number, '', '', true);
+              } finally {
+                lockControls(d, false);
+              }
+              if (current === d && view.openNumber === c.number && !detailView.hidden) {
+                showMsg(detailMsg(), checked ? t.replyUnknown : t.replyUncheckable, 'error');
+              }
               return;
             }
+            lockControls(d, false);
+            if (current !== d) return;
             if (!res.ok) {
               // 書いた返事は欄に残したまま
               showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
