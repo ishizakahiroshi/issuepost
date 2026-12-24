@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -61,9 +62,11 @@ var browserImageTypes = map[string]bool{
 // 添付の部の名前。multipart の中でこの名前の部だけを見る。
 const filePartName = "file"
 
-// blobNameRunes は置き場に付ける名前の長さの上限。
-// 置き場の側にも名前の長さの制限があるので、こちらで先に収める。
-const blobNameRunes = 120
+// blobNameBytes は置き場に付ける名前の長さの上限。
+//
+// 置き場の側にも名前の長さの制限があるので、こちらで先に収める。**文字数ではなくバイト数で見る。**
+// 多くのファイルシステムの上限は 255 バイトで、日本語の名前は 1 文字が 3 バイトになる。
+const blobNameBytes = 200
 
 // Files は添付の実体の置き場。テストで差し替えられるように口だけを取る。
 type Files interface {
@@ -550,7 +553,10 @@ func servedFilename(name, contentType string) string {
 // blobName は置き場に付ける名前。
 //
 // 案件の番号と内容のハッシュを先頭に置く。置き場を人が見たときに、
-// どの案件のものかが分かり、同じ名前のファイルが衝突しない。
+// どの案件のものかが分かる。
+//
+// **続けて、添付ごとの乱数を入れる。**番号と中身と名前だけで決めると、同じファイルを
+// 2 回付けたときに実体が 1 つに重なり、片方を消しただけでもう片方も開けなくなる。
 func blobName(number, digest, filename string) string {
 	stem := strings.Map(func(r rune) rune {
 		switch {
@@ -562,9 +568,12 @@ func blobName(number, digest, filename string) string {
 			return '_'
 		}
 	}, filename)
-	name := number + "-" + digest[:16] + "-" + stem
-	if n := utf8.RuneCountInString(name); n > blobNameRunes {
-		name = string([]rune(name)[:blobNameRunes])
+	var unique [8]byte
+	_, _ = rand.Read(unique[:]) // crypto/rand は失敗を返さない（読めなければ止まる）
+	name := number + "-" + digest[:16] + "-" + hex.EncodeToString(unique[:]) + "-" + stem
+	for len(name) > blobNameBytes {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
 	}
 	return name
 }
