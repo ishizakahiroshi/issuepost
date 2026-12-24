@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,8 @@ type memFiles struct {
 	blobs map[string][]byte
 	// afterPut は、置き終わったところで呼ぶ。エラーを返すと、置けたのに失敗と答えた形になる。
 	afterPut func() error
+	// getDelay は、読み出しにかかる時間。
+	getDelay time.Duration
 }
 
 func (m *memFiles) Put(ctx context.Context, name string, data []byte) (string, error) {
@@ -44,6 +47,7 @@ func (m *memFiles) Put(ctx context.Context, name string, data []byte) (string, e
 }
 
 func (m *memFiles) Get(_ context.Context, ref string, _ int64) ([]byte, error) {
+	time.Sleep(m.getDelay)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.blobs[ref]
@@ -269,5 +273,33 @@ func TestConcurrentUploadsStayWithinLimits(t *testing.T) {
 				t.Errorf("受け付けた数 %d・行 %d（%d のはず）", ok, len(l.rows), c.want)
 			}
 		})
+	}
+}
+
+// 1 件に付けられる枚数の既定（5 枚）を一斉に開いても、全部返す。
+// 詳細の画面は縮小表示を一度に読むので、待たせずに断ると、あふれた 1 枚が割れた絵のまま残る。
+func TestOpeningAllAttachmentsAtOnce(t *testing.T) {
+	h, _, f := newStoreHarness(t)
+	for i := 0; i < defaultMaxFiles; i++ {
+		if w := h.upload(keyAppOne, attachPath, "a.bin", "", []byte{byte(i + 1)}); w.Code != http.StatusCreated {
+			t.Fatalf("付けられない: %d", w.Code)
+		}
+	}
+	f.getDelay = 50 * time.Millisecond
+
+	codes := make([]int, defaultMaxFiles)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i] = h.get(keyAppOne, attachPath+"/"+strconv.Itoa(i+1)).Code
+		}()
+	}
+	wg.Wait()
+	for i, code := range codes {
+		if code != http.StatusOK {
+			t.Errorf("%d 枚目が開けない: %d", i+1, code)
+		}
 	}
 }

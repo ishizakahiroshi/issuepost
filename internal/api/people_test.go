@@ -803,8 +803,9 @@ func TestGetAttachment(t *testing.T) {
 		}
 	}
 
-	// 同時に返す数の上限に当たっていれば、待たせずに断る。
+	// 同時に返す数の上限に当たったまま空かなければ断る。
 	h = setup()
+	h.srv.attachGetWait = 10 * time.Millisecond
 	for i := 0; i < maxConcurrentAttachmentGets; i++ {
 		h.srv.attachGets <- struct{}{}
 	}

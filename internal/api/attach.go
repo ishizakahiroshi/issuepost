@@ -95,6 +95,12 @@ const (
 // 同時の数を絞って、置く量の上限を「1 件の上限 × この数」に収める。
 const maxConcurrentAttachmentGets = 4
 
+// defaultAttachmentGetWait は、上の数に空きができるのを待つ時間。
+//
+// 詳細の画面は、付いている画像（既定で 5 枚まで）の縮小表示を一度に読む。待たせずに断ると、
+// ふつうに開いただけで 1 枚が割れた絵になる。
+const defaultAttachmentGetWait = 5 * time.Second
+
 // servedExt は、その場で開く種類ごとに、ファイル名に許す拡張子。先頭が付け直すときの形。
 var servedExt = map[string][]string{
 	"image/png":  {".png"},
@@ -455,15 +461,14 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
-	// 同時に返す数を絞る。待たせずに断る（待たせると、遅い読み手が列を塞ぐ）。
-	select {
-	case s.attachGets <- struct{}{}:
-		defer func() { <-s.attachGets }()
-	default:
+	// 同時に返す数を絞る。空くまで少しだけ待ち、空かなければ断る（遅い読み手が塞いでいる）。
+	// 待っているあいだは中身を持たないので、メモリに置く量の上限は変わらない。
+	if !s.waitAttachGet(r.Context()) {
 		w.Header().Set("Retry-After", "1")
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentBusy)
 		return
 	}
+	defer func() { <-s.attachGets }()
 
 	data, err := s.files.Get(r.Context(), a.Ref, s.cfg.Attachments.MaxFileBytes)
 	switch {
@@ -514,6 +519,18 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		oplog.Str("number", number),
 		oplog.Int("bytes", len(data)),
 	)
+}
+
+// waitAttachGet は、返す数に空きができるのを attachGetWait まで待つ。空けば true（呼ぶ側が空きを戻す）。
+func (s *Server) waitAttachGet(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.attachGetWait)
+	defer cancel()
+	select {
+	case s.attachGets <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // handleRemoveAttachment は実体を消す。**行は残す**（設計文書 §6）。

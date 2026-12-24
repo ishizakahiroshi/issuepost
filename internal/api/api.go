@@ -155,6 +155,8 @@ type Server struct {
 
 	// attachGets は、添付を返している数（maxConcurrentAttachmentGets まで）。
 	attachGets chan struct{}
+	// attachGetWait は、その数に空きができるのを待つ時間。
+	attachGetWait time.Duration
 	// seats は、受け取っている途中の添付。
 	seats attachSeats
 }
@@ -169,8 +171,9 @@ func New(cfg *Config, ledger Ledger, files Files, logger *oplog.Logger) *Server 
 	}
 	return &Server{
 		cfg: cfg, ledger: ledger, files: files, logger: logger, now: time.Now,
-		attachGets: make(chan struct{}, maxConcurrentAttachmentGets),
-		seats:      attachSeats{files: map[uint64]int{}},
+		attachGets:    make(chan struct{}, maxConcurrentAttachmentGets),
+		attachGetWait: defaultAttachmentGetWait,
+		seats:         attachSeats{files: map[uint64]int{}},
 	}
 }
 
