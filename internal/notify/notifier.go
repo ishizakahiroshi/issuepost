@@ -32,7 +32,8 @@ const (
 	ResultNotAllowed = "not_allowed"
 	// ResultNoEndpoint は、試しに送ろうとしたが受け取り先が登録されていない。
 	ResultNoEndpoint = "no_endpoint"
-	// ResultNotAttempted は、送信待ちの列が満杯で送信処理を試行できなかった。
+	// ResultNotAttempted は、送信待ちの列が満杯か、1 つの出来事にかける時間を使い切って、
+	// 送信処理を試行できなかった。
 	ResultNotAttempted = "not_attempted"
 )
 
@@ -133,6 +134,8 @@ type Notifier struct {
 	drops  chan droppedEvent
 	start  sync.Once
 	wg     sync.WaitGroup
+	// budget は 1 つの出来事にかける時間の上限。送る相手が何人いても、ここで切る。
+	budget time.Duration
 }
 
 // New は知らせを送る口を作る。cfg は [Config.Validate] を通したもの。
@@ -161,8 +164,9 @@ func New(cfg *Config, st Store, label func(string) string, logger *oplog.Logger,
 				return http.ErrUseLastResponse
 			},
 		},
-		queue: make(chan Event, queueSize),
-		drops: make(chan droppedEvent, queueSize),
+		queue:  make(chan Event, queueSize),
+		drops:  make(chan droppedEvent, queueSize),
+		budget: 3*cfg.Timeout() + 30*time.Second,
 	}
 }
 
@@ -215,6 +219,14 @@ func (n *Notifier) recordDrops() {
 	}
 }
 
+// recordContext は、送った結果を残すための context。
+//
+// **送る側の時間の上限と分ける。**同じものを使うと、遅い宛先が時間を使い切ったときに、
+// 届いた人の分まで結果が 1 行も残らない。
+func recordContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
 func (n *Notifier) recordDropSafely(d droppedEvent) {
 	defer n.wg.Done()
 	defer func() {
@@ -222,7 +234,7 @@ func (n *Notifier) recordDropSafely(d droppedEvent) {
 			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "notify_panic"))
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := recordContext()
 	defer cancel()
 	row := store.Delivery{
 		CaseID:    d.CaseID,
@@ -262,13 +274,8 @@ func (n *Notifier) Wait() {
 	n.wg.Wait()
 }
 
-// budget は 1 つの出来事にかける時間の上限。送る相手が何人いても、ここで切る。
-func (n *Notifier) budget() time.Duration {
-	return 3*n.cfg.Timeout() + 30*time.Second
-}
-
 func (n *Notifier) deliver(ev Event) {
-	ctx, cancel := context.WithTimeout(context.Background(), n.budget())
+	ctx, cancel := context.WithTimeout(context.Background(), n.budget)
 	defer cancel()
 
 	notice, found, err := n.st.CaseForNotice(ctx, ev.CaseID)
@@ -356,18 +363,26 @@ func (n *Notifier) deliver(ev Event) {
 				}
 				continue
 			}
+			if ctx.Err() != nil {
+				// この出来事にかける時間を使い切った。残りの人へは送らず、試していないと残す。
+				rows = append(rows, row(p, RouteEndpoint, ResultNotAttempted))
+				final[p] = ResultNotAttempted
+				continue
+			}
 			r := n.sendToEndpoint(ctx, tenant, p, ep, msg)
 			rows = append(rows, row(p, RouteEndpoint, r))
 			final[p] = r
 		}
 	}
 
-	if err := n.st.RecordDeliveries(ctx, rows); err != nil {
+	recCtx, recCancel := recordContext()
+	defer recCancel()
+	if err := n.st.RecordDeliveries(recCtx, rows); err != nil {
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "deliveries_unwritable"))
 	}
 	// 返事が報告した人へ届いたときだけ、届いた日時を入れる。
 	if ev.Trigger == TriggerReply && notice.ReporterRef != "" && final[notice.ReporterRef] == ResultOK {
-		if err := n.st.MarkReplyDelivered(ctx, ev.TriggerID); err != nil {
+		if err := n.st.MarkReplyDelivered(recCtx, ev.TriggerID); err != nil {
 			n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "reply_unmarked"))
 		}
 	}
@@ -400,7 +415,9 @@ func (n *Notifier) toOperatorRoom(ctx context.Context, ev Event, notice store.No
 	room := strings.TrimSpace(n.cfg.OperatorRoom.URL)
 	r := n.postForm(ctx, room, msg)
 	row := store.Delivery{CaseID: ev.CaseID, Trigger: TriggerNewCase, Route: RouteOperatorRoom, Result: r}
-	if err := n.st.RecordDeliveries(ctx, []store.Delivery{row}); err != nil {
+	recCtx, cancel := recordContext()
+	defer cancel()
+	if err := n.st.RecordDeliveries(recCtx, []store.Delivery{row}); err != nil {
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("number", notice.Number), oplog.Str("error", "deliveries_unwritable"))
 	}
 	n.logger.Print(
@@ -422,7 +439,9 @@ func (n *Notifier) sendToEndpoint(ctx context.Context, tenant, person string, ep
 			result = n.postForm(ctx, u, msg)
 		}
 	}
-	if err := n.st.SetEndpointStatus(ctx, tenant, person, result); err != nil {
+	recCtx, cancel := recordContext()
+	defer cancel()
+	if err := n.st.SetEndpointStatus(recCtx, tenant, person, result); err != nil {
 		n.logger.Print(oplog.Str("op", "notify"), oplog.Str("error", "endpoint_status_unwritable"))
 	}
 	return result
