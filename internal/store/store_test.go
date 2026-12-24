@@ -179,3 +179,17 @@ func TestNullIfEmpty(t *testing.T) {
 		t.Error("空でない値はそのまま入るはず")
 	}
 }
+
+// 消し直しの対象は人が消した添付だけ。同じ実体を指すまだ在る添付があれば外す（別の案件の行でも外す）。
+func TestRemovedAttachmentsSQL(t *testing.T) {
+	q := strings.Join(strings.Fields(removedAttachmentsSQL), " ")
+	for _, want := range []string{
+		"a.deleted_reason = 'removed_by_user'",
+		"AND NOT EXISTS (SELECT 1 FROM case_attachments o WHERE o.ref = a.ref AND o.deleted_at IS NULL)",
+		"ORDER BY a.deleted_at DESC, a.id DESC LIMIT ?",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("%q が無い:\n%s", want, q)
+		}
+	}
+}

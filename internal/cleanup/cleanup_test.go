@@ -23,6 +23,14 @@ type fakeLedger struct {
 	started  []bool
 	finished []store.CleanupCounts
 	listFail bool
+	removed  []store.RemovedAttachment // 人が消した添付（新しい順）
+}
+
+func (l *fakeLedger) RemovedAttachments(_ context.Context, limit int) ([]store.RemovedAttachment, error) {
+	if len(l.removed) > limit {
+		return l.removed[:limit], nil
+	}
+	return l.removed, nil
 }
 
 func (l *fakeLedger) ExpiredAttachments(_ context.Context, source string, before time.Time, after uint64, limit int) ([]store.ExpiredAttachment, error) {
@@ -51,7 +59,10 @@ func (l *fakeLedger) StartCleanup(_ context.Context, dryRun bool) (uint64, error
 	return uint64(len(l.started)), nil
 }
 
-func (l *fakeLedger) FinishCleanup(_ context.Context, _ uint64, n store.CleanupCounts) error {
+func (l *fakeLedger) FinishCleanup(ctx context.Context, _ uint64, n store.CleanupCounts) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	l.finished = append(l.finished, n)
 	return nil
 }
@@ -59,9 +70,15 @@ func (l *fakeLedger) FinishCleanup(_ context.Context, _ uint64, n store.CleanupC
 type fakeFiles struct {
 	fail    map[string]error
 	removed []string
+	tried   int
+	onTry   func()
 }
 
 func (f *fakeFiles) Remove(_ context.Context, ref string) error {
+	f.tried++
+	if f.onTry != nil {
+		f.onTry()
+	}
 	if err := f.fail[ref]; err != nil {
 		return err
 	}
@@ -157,5 +174,80 @@ func TestListFailureLeavesRunOpen(t *testing.T) {
 	}
 	if len(l.started) != 1 || len(l.finished) != 0 {
 		t.Errorf("記録が違う: %v %v", l.started, l.finished)
+	}
+}
+
+func removedRefs(refs ...string) []store.RemovedAttachment {
+	var out []store.RemovedAttachment
+	for i, ref := range refs {
+		out = append(out, store.RemovedAttachment{ID: uint64(100 + i), Ref: ref})
+	}
+	return out
+}
+
+// 人が消したときに置き場へ届かなかった実体を消し直す。もう無いものは失敗に数えず、期限の数字にも印にも触らない。
+// 期限を決めたアプリが無くても動く。
+func TestLeftoversAreRemoved(t *testing.T) {
+	l := newLedger()
+	l.removed = removedRefs("left", "gone", "stuck")
+	f := &fakeFiles{fail: map[string]error{"gone": blobs.ErrNotFound, "stuck": errors.New("synthetic")}}
+	r, err := Run(context.Background(), l, f, nil, now, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.removed) != 1 || f.removed[0] != "left" {
+		t.Fatalf("消したものが違う: %v", f.removed)
+	}
+	if r.LeftoverChecked != 3 || r.LeftoverRemoved != 1 || r.LeftoverFailed != 1 {
+		t.Errorf("数が違う: %+v", r)
+	}
+	if r.CleanupCounts != (store.CleanupCounts{}) || len(l.finished) != 1 || l.finished[0] != r.CleanupCounts {
+		t.Errorf("期限の数字に混ざった: %+v %+v", r, l.finished)
+	}
+	if len(l.marked) != 0 {
+		t.Errorf("印を書き換えた: %v", l.marked)
+	}
+}
+
+func TestLeftoversDryRun(t *testing.T) {
+	l := newLedger()
+	l.removed = removedRefs("a", "b")
+	f := &fakeFiles{}
+	r, err := Run(context.Background(), l, f, nil, now, true)
+	if err != nil || f.tried != 0 || r.LeftoverChecked != 2 || r.LeftoverRemoved != 0 {
+		t.Errorf("空実行で置き場に触ったか、数が違う: %+v tried=%d %v", r, f.tried, err)
+	}
+}
+
+// 置き場が止まっていたら、続けて待たずにその回はやめる。間に届いたものがあれば数え直す。
+func TestLeftoversStopWhenUnreachable(t *testing.T) {
+	bad := errors.New("synthetic")
+	l := newLedger()
+	l.removed = removedRefs("x1", "x2", "gone", "x3", "x4", "x5", "never")
+	f := &fakeFiles{fail: map[string]error{"x1": bad, "x2": bad, "gone": blobs.ErrNotFound, "x3": bad, "x4": bad, "x5": bad}}
+	r, err := Run(context.Background(), l, f, nil, now, false)
+	if err != nil || f.tried != 6 || r.LeftoverFailed != 5 || r.LeftoverRemoved != 0 {
+		t.Errorf("続けて届かないのにやめていない: %+v tried=%d %v", r, f.tried, err)
+	}
+}
+
+// 消し直しの途中で時間が切れても、済んだ期限の片づけの記録は残る。
+func TestLeftoversTimeoutKeepsRecord(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l := newLedger(at(1, "app_one", "old", 40))
+	l.removed = removedRefs("a", "b")
+	f := &fakeFiles{}
+	f.onTry = func() {
+		if f.tried == 2 { // 期限の 1 件のあと、消し直しの 1 件目
+			cancel()
+		}
+	}
+	r, err := Run(ctx, l, f, []Rule{{"app_one", 31}}, now, false)
+	if err == nil {
+		t.Error("時間切れが返っていない")
+	}
+	if len(l.finished) != 1 || l.finished[0].Deleted != 1 || r.Deleted != 1 || f.tried != 2 {
+		t.Errorf("記録が違う: %+v %+v tried=%d", l.finished, r, f.tried)
 	}
 }

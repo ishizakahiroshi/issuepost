@@ -1,4 +1,5 @@
 // Package cleanup は、終端になってから日数の過ぎた案件の添付の実体を消す（設計文書 §6）。
+// 人が消した添付のうち、そのとき置き場へ届かずに残った実体も消し直す。
 //
 // **行は消さない。**消えた日時と理由を残し、一覧では「期限切れで削除済み」と見せる。
 // 日数はアプリごとの設定（[[scopes]] attachment_days_after_close）で、引数では変えられない。
@@ -20,6 +21,10 @@ const MaxPerRun = 2000
 
 const pageSize = 100
 
+// maxLeftoverFailures は、消し直しをその回はやめるまでの、続けて失敗した数。置き場が止まっていると
+// 1 件ごとに待ち時間いっぱいまで待つので、残りは次の実行へ回す。
+const maxLeftoverFailures = 3
+
 // Rule は 1 つのアプリの期限。
 type Rule struct {
 	Source string
@@ -32,6 +37,7 @@ type Ledger interface {
 	MarkAttachmentDeleted(ctx context.Context, id uint64, reason string) error
 	StartCleanup(ctx context.Context, dryRun bool) (uint64, error)
 	FinishCleanup(ctx context.Context, id uint64, n store.CleanupCounts) error
+	RemovedAttachments(ctx context.Context, limit int) ([]store.RemovedAttachment, error)
 }
 
 // Files は置き場の側の口。
@@ -46,6 +52,11 @@ type Result struct {
 	TargetedBytes uint64
 	// More は、上限に当たって次の実行へ回したものがあること。
 	More bool
+
+	// 下の 3 つは、人が消した添付の消し直し。**期限の数字（CleanupCounts）には混ぜない。**
+	LeftoverChecked int // 消し直しの対象にした件数。空実行でも同じ意味
+	LeftoverRemoved int // 実体が残っていて、消えた件数。空実行では 0
+	LeftoverFailed  int // 消せなかった件数。もう無かったものは数えない
 }
 
 // Run は期限の来た添付を消す。dryRun なら数えるだけで、置き場にも印にも触らない。
@@ -69,7 +80,43 @@ func Run(ctx context.Context, l Ledger, f Files, rules []Rule, now time.Time, dr
 	if err := l.FinishCleanup(ctx, runID, r.CleanupCounts); err != nil {
 		return r, err
 	}
-	return r, nil
+	// 期限の記録を書き終えてから行う。消し直しの失敗や時間切れで、済んだ片づけが「途中で落ちた」形にならない。
+	err = removeLeftovers(ctx, l, f, dryRun, &r)
+	return r, err
+}
+
+// removeLeftovers は、人が消した添付の実体が置き場に残っていれば消す。
+//
+// 人が消したときに置き場へ届かなくても、記録は進めてある。どれが残っているかは台帳では分からないので、
+// 毎回新しい順に MaxPerRun 件まで消しに行く（ほとんどは「もう無い」で終わる）。印・理由・日時は変えない。
+func removeLeftovers(ctx context.Context, l Ledger, f Files, dryRun bool, r *Result) error {
+	list, err := l.RemovedAttachments(ctx, MaxPerRun)
+	if err != nil {
+		return err
+	}
+	r.LeftoverChecked = len(list)
+	if dryRun {
+		return nil
+	}
+	streak := 0
+	for _, a := range list {
+		if ctx.Err() != nil {
+			return fmt.Errorf("cleanup: 時間切れで、人が消した添付の消し直しを止めた")
+		}
+		switch err := f.Remove(ctx, a.Ref); {
+		case err == nil:
+			r.LeftoverRemoved++
+			streak = 0
+		case errors.Is(err, blobs.ErrNotFound):
+			streak = 0
+		default:
+			r.LeftoverFailed++
+			if streak++; streak >= maxLeftoverFailures {
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func runRule(ctx context.Context, l Ledger, f Files, rule Rule, now time.Time, dryRun bool, r *Result) error {

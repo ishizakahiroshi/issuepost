@@ -84,9 +84,10 @@ Go 1.26 と MariaDB 10.6 以上が要る。
    ```
 
 アプリの画面に報告の窓と一覧を付けるには、**[docs/relay.md](docs/relay.md)** の「中継の口」を
-アプリ側に置く（Go のパッケージと PHP の見本がある）。添付を受け付けて
-`attachment_days_after_close` を書いたら、`issuepost cleanup` を 1 日 1 回の定期実行に登録する。
-**登録するまで何も消えない。**`issuepost cleanup -dry-run` で、消えるものを先に見られる。
+アプリ側に置く（Go のパッケージと PHP の見本がある）。添付を受け付けるなら、
+期限を決めていなくても `issuepost cleanup` を 1 日 1 回の定期実行に登録する。人が消したときに置き場へ
+届かなかった分を消し直すため。`attachment_days_after_close` を書いたアプリでは、期限の来た添付も消す。
+**登録するまで、期限では何も消えない。**`issuepost cleanup -dry-run` で、消えるものを先に見られる。
 
 ## 設計・スキーマの参照先と現行の実装
 

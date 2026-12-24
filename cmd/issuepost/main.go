@@ -4,7 +4,7 @@
 // 番号を発行して保存し、番号を返す。**送れなかったら、送ったことにしない。**
 //
 // `issuepost case show|set ...` は、同じ受け口を運営側の合言葉で呼ぶコマンド（internal/cli）。
-// `issuepost cleanup` は、期限の来た添付の実体を消す定期実行の入口（internal/cleanup）。
+// `issuepost cleanup` は、期限の来た添付と、人が消したのに残った添付の実体を消す定期実行の入口（internal/cleanup）。
 package main
 
 import (
@@ -150,7 +150,7 @@ func main() {
 
 const usage = `使い方:
   issuepost [-config <path>]                      台帳のサーバーを起動する
-  issuepost cleanup [-config <path>] [-dry-run]   期限の来た添付の実体を消す（定期実行から呼ぶ）
+  issuepost cleanup [-config <path>] [-dry-run]   期限の来た添付と、人が消したのに残った添付の実体を消す（定期実行から呼ぶ）
   issuepost case show <番号>                      案件を読む
   issuepost case set <番号> <状態> --as <ref>     案件の状態を変える（返事は標準入力）
 
