@@ -75,21 +75,28 @@ func (s *Store) InvolvedCases(ctx context.Context, person string, ids []uint64) 
 // **種別・区分の付け直しと、それに連れて動いた承認は数えない。**受け取った側の整理で、
 // 対応は進んでいない。数えると、種別を付けただけで報告した人の全員に未読が付く。
 //
+// **「同じです」を押した人は、押した後の動きだけを数える**（x.since）。案件を入れたときの状態と承認の行は
+// 報告した人の名前で残るので、数えると、押しただけで自分に未読が付く。報告した本人が押していても、
+// 報告した人としてだけ数える（両方から出すと、同じ案件が 2 行になる）。
+//
 // GREATEST は引数に NULL があると NULL を返すので、両方を COALESCE で埋めてから比べる。
 const unreadSQL = `
 SELECT x.number FROM (
-  SELECT c.id, c.number FROM cases c WHERE c.reporter_ref = ?%[1]s
+  SELECT c.id, c.number, CAST('1000-01-01 00:00:00' AS DATETIME) AS since
+    FROM cases c WHERE c.reporter_ref = ?%[1]s
   UNION
-  SELECT c.id, c.number FROM case_people p JOIN cases c ON c.id = p.case_id
-   WHERE p.reporter_ref = ?%[1]s
+  SELECT c.id, c.number, p.reported_at AS since
+    FROM case_people p JOIN cases c ON c.id = p.case_id
+   WHERE p.reporter_ref = ?
+     AND (c.reporter_ref IS NULL OR c.reporter_ref <> p.reporter_ref)%[1]s
 ) x
 LEFT JOIN case_reads r ON r.case_id = x.id AND r.viewer_ref = ?
 WHERE GREATEST(
     COALESCE((SELECT MAX(e.occurred_at) FROM case_events e
-               WHERE e.case_id = x.id AND e.actor_ref <> ?
+               WHERE e.case_id = x.id AND e.actor_ref <> ? AND e.occurred_at > x.since
                  AND e.event_type NOT IN ('kind','category','approval_follow')), '1000-01-01 00:00:00'),
     COALESCE((SELECT MAX(y.replied_at) FROM case_replies y
-               WHERE y.case_id = x.id AND y.author_ref <> ?), '1000-01-01 00:00:00')
+               WHERE y.case_id = x.id AND y.author_ref <> ? AND y.replied_at > x.since), '1000-01-01 00:00:00')
   ) > COALESCE(r.seen_at, '1000-01-01 00:00:00')
 ORDER BY x.id DESC`
 

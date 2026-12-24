@@ -82,3 +82,21 @@ func TestNotifyFailedSplitsRoom(t *testing.T) {
 		}
 	}
 }
+
+// 「同じです」を押した人の未読は、押した後の動きだけで付く。案件を入れたときの状態と承認の行は
+// 報告した人の名前で残るので、押す前まで数えると、押しただけで自分に未読が付く。
+func TestUnreadStartsWhenJoined(t *testing.T) {
+	q := strings.Join(strings.Fields(unreadSQL), " ")
+	for _, want := range []string{
+		"CAST('1000-01-01 00:00:00' AS DATETIME) AS since FROM cases c WHERE c.reporter_ref = ?",
+		"p.reported_at AS since FROM case_people p",
+		"e.actor_ref <> ? AND e.occurred_at > x.since",
+		"y.author_ref <> ? AND y.replied_at > x.since",
+		// 報告した本人が押していても、同じ案件を 2 行にしない。検知した異常は reporter_ref が NULL
+		"(c.reporter_ref IS NULL OR c.reporter_ref <> p.reporter_ref)",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("%q が無い:\n%s", want, unreadSQL)
+		}
+	}
+}
