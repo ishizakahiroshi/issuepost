@@ -98,6 +98,10 @@
       listEmpty: '案件はありません。',
       listMineEmpty: '読み込んだ中に、自分の報告はありません。',
       openEmpty: 'まだ終わっていない案件はありません。',
+      // 続き（もっと見る）が残っているとき。読み込んだ分に無いだけなので、無いと言い切らない
+      listEmptyMore: '読み込んだ中に、案件はありません。「もっと見る」で続きを読めます。',
+      listMineEmptyMore: '読み込んだ中に、自分の報告はありません。「もっと見る」で続きを読めます。',
+      openEmptyMore: '読み込んだ中に、まだ終わっていない案件はありません。「もっと見る」で続きを読めます。',
       // 終わった案件をたたんだ 1 行。{labels} は語彙の終わりの状態の名前を「・」でつないだもの
       closedFold: '{labels}（{n} 件）',
       closedFallback: '終わったもの',
@@ -179,6 +183,8 @@
       replied: '送りました。報告した人に知らせが届きます。',
       actionFailed: '変えられませんでした。',
       replyFailed: '送れませんでした。書いた返事は残っています。',
+      replyUnknown: '届いたかどうか分かりません。上の状態と返事を確かめて、入っていなければもう一度送ってください。書いた返事は残っています。',
+      replyRestored: '前に書きかけた返事を戻しました。',
       // 「誰待ち」の見せ方。台帳の語彙が waiting_label を返せばそちらを使う。
       waiting: { us: '運営側', them: '業務側', none: '—' },
 
@@ -559,6 +565,14 @@
     return fmt(t.notifyFailed, { n: Math.floor(n) });
   }
 
+  /**
+   * 台帳が受け付けたかどうか分からない失敗か（時間切れ・読めない応答）。
+   * **「送れませんでした」と言い切らない。**保存されたあとで返事だけが遅れたのなら、送り直すと 2 つになる。
+   */
+  function outcomeUnknown(res) {
+    return !!res && !res.ok && ['timeout', 'bad_response', 'ledger_timeout'].indexOf(res.code) >= 0;
+  }
+
   /** 貼り付けたものに文字（text/plain）があるか。 */
   function clipboardHasText(data) {
     if (!data || !data.types) return false;
@@ -778,6 +792,13 @@
     return { open: open, closed: closed };
   }
 
+  /** 一覧に出すものが無いときの文。kind は open（まだのもの）・mine（自分の報告）・list。more は続きが残っているか。 */
+  function emptyListText(kind, more, t) {
+    if (kind === 'open') return more ? t.openEmptyMore : t.openEmpty;
+    if (kind === 'mine') return more ? t.listMineEmptyMore : t.listMineEmpty;
+    return more ? t.listEmptyMore : t.listEmpty;
+  }
+
   /** 終わった案件をたたんだ 1 行の文。語彙の終わりの状態の名前をつなぐ。 */
   function closedFoldLabel(vocab, count, t) {
     const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
@@ -940,6 +961,7 @@
     notifyStateText: notifyStateText,
     notifyFailedText: notifyFailedText,
     askStateText: askStateText,
+    outcomeUnknown: outcomeUnknown,
     clipboardHasText: clipboardHasText,
     clipboardImages: clipboardImages,
     isEditableTarget: isEditableTarget,
@@ -957,6 +979,7 @@
     isMine: isMine,
     isOpenStatus: isOpenStatus,
     splitByOpen: splitByOpen,
+    emptyListText: emptyListText,
     closedFoldLabel: closedFoldLabel,
     daysSince: daysSince,
     agoInfo: agoInfo,
@@ -1184,6 +1207,8 @@
   let current = null;
   // 書きかけ。鍵は draftKey(画面 ID)。ページの記憶の中だけに持つ
   const drafts = new Map();
+  // 運営側の、まだ送っていない返事。鍵は人と案件の番号。一覧へ戻っても窓を閉じても残し、送れたら捨てる
+  const replyDrafts = new Map();
 
   // headExtras は見出しの右（× の左）に並べるもの。無ければ題名と × だけ
   function createDialog(title, variant, headExtras) {
@@ -1680,7 +1705,7 @@
       if (!number) {
         // **番号が無ければ、受け付けたとは出さない。**書いた文も画像も窓に残す。預からない。
         lockControls(d, false);
-        const unknown = res.ok || res.code === 'timeout' || res.code === 'bad_response';
+        const unknown = res.ok || outcomeUnknown(res);
         showMsg(formMsg, unknown ? [t.sendUnknown, t.textKept] : [t.sendFailed, errorMessage(res, t), t.textKept], 'error');
         return;
       }
@@ -1696,7 +1721,7 @@
         const r = await api('POST', casePath(number, 'attachments'), { form: fd, timeout: UPLOAD_TIMEOUT_MS });
         if (!r.ok || !r.data || r.data.id === undefined || r.data.id === null) failed += 1;
       }
-      setBusy(d, false);
+      lockControls(d, false); // 見出しの「これまでの一覧」も、また押せるようにする
       showDone(number, failed);
     }
 
@@ -1830,8 +1855,6 @@
       filters: { environment: '', category: '', kind: '' }, generation: 0,
       // 一覧で選んだだけで、まだ決めていない種別（番号 → 種別）。描き直しても消えないように持つ
       picked: {},
-      // 詳細の、まだ送っていない返事。種別や担当を変えると詳細を描き直すので、書きかけを消さないように持つ
-      reply: '',
       // 詳細の読み込みの世代。後から始めた読み込みがあれば、前の応答は捨てる（古い値に戻さない）
       detailGeneration: 0,
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
@@ -1943,12 +1966,12 @@
         return (!view.mine || isMine(c, person)) && passAssignee(c, view.assignee, person);
       });
       if (view.loaded && shown.length === 0) {
-        rows.appendChild(emptyRow(view.mine ? t.listMineEmpty : t.listEmpty));
+        rows.appendChild(emptyRow(emptyListText(view.mine ? 'mine' : 'list', !!view.cursor, t)));
         moreBtn.hidden = !view.cursor;
         return;
       }
       const parts = splitByOpen(shown, view.vocab);
-      if (view.loaded && parts.open.length === 0) rows.appendChild(emptyRow(t.openEmpty));
+      if (view.loaded && parts.open.length === 0) rows.appendChild(emptyRow(emptyListText('open', !!view.cursor, t)));
       parts.open.forEach(function (c) { rows.appendChild(caseRow(c, true)); });
       if (parts.closed.length > 0) {
         const toggle = h('button', {
@@ -2120,7 +2143,6 @@
       view.openNumber = number;
       const generation = view.detailGeneration += 1;
       delete view.picked[number];
-      view.reply = '';
       listView.hidden = true;
       detailView.hidden = false;
       detailView.textContent = '';
@@ -2138,7 +2160,10 @@
       }
       if (generation === view.detailGeneration) await fillDetailNames(res.data);
       if (stale()) return;
-      if (generation === view.detailGeneration) renderDetail(res.data, '');
+      if (generation === view.detailGeneration) {
+        renderDetail(res.data, '');
+        if (replyDrafts.has(replyKey(number)) && roleActions(view.me && view.me.roles).answer) showMsg(detailMsg(), t.replyRestored);
+      }
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
         if (r.ok) view.unread.delete(number);
@@ -2165,6 +2190,7 @@
       detailView.textContent = '';
       const backBtn = button(t.back, { small: true, onclick: backToList });
       const msg = messageArea();
+      detailMsgArea = msg;
       if (!c) {
         add(detailView, [backBtn, msg]);
         showMsg(msg, t.detailLoadFailed, 'error');
@@ -2252,7 +2278,6 @@
       }
       add(detailView, msg);
       if (okMessage) showMsg(msg, okMessage, 'ok');
-      detailMsgArea = msg;
       const target = focusKey ? detailView.querySelector('[data-focus-key="' + focusKey + '"]') : null;
       (target || heading).focus();
     }
@@ -2281,6 +2306,10 @@
         return;
       }
       await reloadDetail(number, okText);
+    }
+
+    function replyKey(number) {
+      return JSON.stringify([view.me && view.me.person, number]);
     }
 
     let detailMsgArea = null;
@@ -2343,8 +2372,12 @@
         const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, statuses.map(function (s) {
           return h('option', { value: s.id, text: labelFor(statuses, s.id), selected: s.id === c.status });
         }));
-        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', value: view.reply });
-        text.addEventListener('input', function () { view.reply = text.value; });
+        const draft = replyDrafts.get(replyKey(c.number)) || '';
+        const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', value: draft });
+        text.addEventListener('input', function () {
+          if (text.value.trim() === '') replyDrafts.delete(replyKey(c.number));
+          else replyDrafts.set(replyKey(c.number), text.value);
+        });
         const send = button(t.answerSend, { small: true, primary: true });
         send.addEventListener('click', function () {
           guard((async function () {
@@ -2360,12 +2393,18 @@
             const res = await api('PATCH', casePath(c.number), { json: buildPatchBody(changes) });
             lockControls(d, false);
             if (current !== d) return;
+            if (outcomeUnknown(res)) {
+              // 届いていれば、読み直した返事の一覧に出る。書いた返事は欄に残す
+              await reloadDetail(c.number, '');
+              if (current === d && view.openNumber === c.number && !detailView.hidden) showMsg(detailMsg(), t.replyUnknown, 'error');
+              return;
+            }
             if (!res.ok) {
               // 書いた返事は欄に残したまま
               showMsg(detailMsg(), [t.replyFailed, errorMessage(res, t)], 'error');
               return;
             }
-            view.reply = '';
+            replyDrafts.delete(replyKey(c.number));
             await reloadDetail(c.number, t.replied, 'status');
           })());
         });

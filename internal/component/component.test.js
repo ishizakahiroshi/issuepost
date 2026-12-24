@@ -660,3 +660,24 @@ test('承認のお願いの結果は、台帳が返したときだけ言葉に�
   assert.deepEqual(c.buildPatchBody({ resend_approval: true }), { resend_approval: true });
   assert.deepEqual(c.buildPatchBody({ resend_approval: 'true' }), {});
 });
+
+test('続きが残っているあいだは「ありません」と言い切らない', () => {
+  assert.equal(c.emptyListText('open', false, t), 'まだ終わっていない案件はありません。');
+  assert.equal(c.emptyListText('list', false, t), '案件はありません。');
+  assert.equal(c.emptyListText('mine', false, t), '読み込んだ中に、自分の報告はありません。');
+  for (const kind of ['open', 'list', 'mine']) {
+    const s = c.emptyListText(kind, true, t);
+    assert.ok(s.startsWith('読み込んだ中に') && s.includes(t.loadMore), kind + ': ' + s);
+  }
+});
+
+test('届いたかどうか分からない失敗を、送れなかったことと分ける', () => {
+  for (const code of ['timeout', 'bad_response', 'ledger_timeout']) {
+    assert.equal(c.outcomeUnknown({ ok: false, code: code }), true, code);
+  }
+  for (const code of ['network', 'ledger_unavailable', 'invalid_request', 'redirected', '']) {
+    assert.equal(c.outcomeUnknown({ ok: false, code: code }), false, code);
+  }
+  assert.equal(c.outcomeUnknown({ ok: true, code: '' }), false);
+  assert.equal(c.outcomeUnknown(null), false);
+});
