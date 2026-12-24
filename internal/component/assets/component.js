@@ -2379,7 +2379,7 @@
     const assigneeId = uid('assignee');
     const assigneeSel = h('select', { id: assigneeId, class: 'issuepost-input issuepost-filter-select' });
     // 表。まだのものを上に、終わったものは下の 1 行にたたむ（たたむ・開くは行を隠すだけ）。
-    const rows = h('tbody', null);
+    const rows = h('tbody', { role: 'rowgroup' });
     // 通知の欄は運営側だけ。だれかが分かるまで（loadMe が終わるまで）は隠しておく。
     const notifyTh = h('th', { scope: 'col', class: 'issuepost-col-notify', hidden: true, text: t.colNotify });
     function showsNotify() { return roleActions(view.me && view.me.roles).notify; }
@@ -2417,8 +2417,9 @@
       });
     }
     function columnCount() { return String((showsNotify() ? 8 : 7) + shownExtras().length); }
-    const table = h('table', { class: 'issuepost-table' },
-      h('thead', null, h('tr', null,
+    // 狭い画面では表の形を崩して並べる（component.css）。display を変えると表の意味が消えるので、role で残す
+    const table = h('table', { class: 'issuepost-table', role: 'table' },
+      h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' },
         h('th', { scope: 'col', class: 'issuepost-col-number', text: t.colNumber }),
         extras.map(function (x) { return x.th; }),
         h('th', { scope: 'col', class: 'issuepost-col-kind', text: t.colKind }),
@@ -2429,6 +2430,7 @@
         h('th', { scope: 'col', class: 'issuepost-col-status', text: t.colStatus }),
         notifyTh)),
       rows);
+    Array.prototype.forEach.call(table.querySelectorAll('th'), function (th) { th.setAttribute('role', 'columnheader'); });
     const outside = h('div', { class: 'issuepost-outside', hidden: true });
     const moreBtn = button(t.loadMore, { small: true });
     moreBtn.hidden = true;
@@ -2561,14 +2563,14 @@
         h('span', { class: 'issuepost-fold-mark', 'aria-hidden': 'true', text: view.showClosed ? '▾' : '▸' }),
         h('span', { text: closedFoldLabel(view.vocab, parts.closed.length, t) }),
         hiddenUnread > 0 ? h('span', { class: 'issuepost-unread', text: fmt(t.closedUnread, { n: hiddenUnread }) }) : null);
-        rows.appendChild(h('tr', { class: 'issuepost-fold' }, h('td', { colspan: columnCount() }, toggle)));
+        rows.appendChild(h('tr', { class: 'issuepost-fold', role: 'row' }, h('td', { colspan: columnCount(), role: 'cell' }, toggle)));
         if (view.showClosed) parts.closed.forEach(function (c) { rows.appendChild(caseRow(c, false)); });
       }
       moreBtn.hidden = !view.cursor;
     }
 
     function emptyRow(text) {
-      return h('tr', { class: 'issuepost-empty-row' }, h('td', { colspan: columnCount(), class: 'issuepost-empty', text: text }));
+      return h('tr', { class: 'issuepost-empty-row', role: 'row' }, h('td', { colspan: columnCount(), role: 'cell', class: 'issuepost-empty', text: text }));
     }
 
     function personCell(ref, person, empty) {
@@ -2606,6 +2608,7 @@
       const ago = isOpen ? agoInfo(daysSince(c.created_at), t) : null;
       const tr = h('tr', {
         class: 'issuepost-case' + (c.locked ? ' issuepost-case-locked' : '') + (isMine(c, person) ? ' issuepost-case-mine' : ''),
+        role: 'row',
         'data-number': c.number,
         onclick: c.locked ? null : function () { guard(openDetail(c.number)); },
       },
@@ -2616,7 +2619,8 @@
       h('td', { class: 'issuepost-col-kind' }, kindCell(c)),
       titleCell,
       h('td', { class: 'issuepost-col-reporter issuepost-who', text: personCell(c.reporter_ref, person, t.none) }),
-      h('td', { class: 'issuepost-col-assignee issuepost-who', text: personCell(c.assignee_ref, person, t.assigneeNotYet) }),
+      // 狭い画面では見出しが無いので、「まだ」だけでは何の欄か分からない。見出しの言葉を前に出す
+      h('td', { class: 'issuepost-col-assignee issuepost-who', 'data-label': t.colAssignee, text: personCell(c.assignee_ref, person, t.assigneeNotYet) }),
       h('td', { class: 'issuepost-col-created issuepost-who' },
         h('span', { text: formatMonthDay(c.created_at) }),
         ago ? h('span', { class: 'issuepost-ago' + (ago.old ? ' issuepost-ago-old' : ''), text: ago.text }) : null),
@@ -2624,6 +2628,7 @@
         h('span', { class: 'issuepost-pill issuepost-tone-' + statusTone(vocab, c.status), text: labelFor(vocab && vocab.statuses, c.status) }),
         view.unread.has(c.number) ? h('span', { class: 'issuepost-unread', text: t.unreadMark }) : null),
       showsNotify() ? h('td', { class: 'issuepost-col-notify issuepost-who' }, notifyMark(c, false) || t.none) : null);
+      Array.prototype.forEach.call(tr.children, function (td) { td.setAttribute('role', 'cell'); });
       return tr;
     }
 

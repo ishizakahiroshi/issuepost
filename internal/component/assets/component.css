@@ -1119,6 +1119,89 @@
   .issuepost .issuepost-dl dd {
     margin-bottom: 6px;
   }
+
+  /*
+   * 一覧は、件名を 1 行目に全幅で、番号・種別・担当・日付・状態を 2 行目に詰めて並べる。
+   * 7 列のままだと件名が 1 文字ずつ縦に折れる。順は見た目だけ変え、読み上げと Tab の順は表のまま。
+   */
+  .issuepost .issuepost-table,
+  .issuepost .issuepost-table tbody {
+    display: block;
+  }
+
+  .issuepost .issuepost-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  .issuepost .issuepost-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--ip-border);
+  }
+
+  .issuepost .issuepost-table tbody tr:first-child {
+    border-top: 1px solid var(--ip-border);
+  }
+
+  .issuepost .issuepost-table tbody tr td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .issuepost .issuepost-table tbody tr td.issuepost-col-title,
+  .issuepost .issuepost-table .issuepost-fold td,
+  .issuepost .issuepost-table .issuepost-empty-row td {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .issuepost .issuepost-table td.issuepost-col-title {
+    order: -1;
+    font-size: 15px;
+  }
+
+  /* 上の欄の決まりのほうが強いので、700px で隠した 2 列をここでも隠す */
+  .issuepost .issuepost-table tbody tr td.issuepost-col-reporter,
+  .issuepost .issuepost-table tbody tr td.issuepost-col-notify {
+    display: none;
+  }
+
+  .issuepost .issuepost-table td[data-label]::before {
+    content: attr(data-label) ": ";
+  }
+
+  .issuepost .issuepost-table .issuepost-ago {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  /* 欄のあいだにすき間があるので、色は欄ではなく行に付ける */
+  .issuepost .issuepost-table tbody tr td,
+  .issuepost .issuepost-table tbody tr:hover td {
+    background: none;
+  }
+
+  .issuepost .issuepost-table .issuepost-case-mine {
+    background: var(--ip-mine-bg);
+  }
+
+  .issuepost .issuepost-table .issuepost-case:hover,
+  .issuepost .issuepost-table tbody .issuepost-fold {
+    background: var(--ip-surface);
+  }
+
+  .issuepost .issuepost-table tbody .issuepost-fold {
+    padding: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
