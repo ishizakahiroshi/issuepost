@@ -449,6 +449,17 @@ test('担当で絞る: 全部・自分・まだ誰も・その人', () => {
   assert.deepEqual(pick('r:p-2', 'p-1'), ['a-1', 'a-5']);
 });
 
+test('assigneeNeedsCheck は、名前の口が「引けない」と答えたときだけ確かめてもらう', () => {
+  const names = { 'u-3001': '見本 三郎', 'u-3999': '', 'u-1001': '' };
+  assert.equal(c.assigneeNeedsCheck('u-3001', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('u-3999', 'u-1001', names), true);
+  // 口が無い・失敗したときは鍵が付かない。確かめようが無いので止めない
+  assert.equal(c.assigneeNeedsCheck('u-4000', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('u-4000', 'u-1001', {}), false);
+  assert.equal(c.assigneeNeedsCheck('u-1001', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('toString', 'u-1001', names), false);
+});
+
 test('人の欄は 自分 → 名前 → 識別子 の順で出し、空なら決めた文字', () => {
   const names = { 'u-2002': '見本 二郎', 'u-3003': '' };
   assert.equal(c.personLabel('u-1001', names, 'u-1001', t, '—'), t.me);

@@ -206,6 +206,9 @@
       assigneeMe: '自分を担当にする',
       assigneeClear: '担当を外す',
       assigneeMissing: '担当の識別子を入れてください。',
+      assigneeChecking: '名前を確かめています…',
+      assigneeUnknown: '「{ref}」の名前を引けませんでした。打ち間違いでなければ、もう一度「担当にする」を押してください。',
+      assigneeDone: '担当を {name} にしました。',
       changed: '変えました。',
       // 送ったあとの文。台帳に保存できたことと、知らせが届いたことを分ける（知らせを送らない案件もある）
       replied: '送りました。知らせを送ったときは、結果が「通知」の欄に出ます。',
@@ -1104,6 +1107,14 @@
     return names && hasOwn(names, ref) && typeof names[ref] === 'string' && names[ref] !== '' ? names[ref] : ref;
   }
 
+  /**
+   * 担当にする前に、打った識別子を確かめてもらうか。台帳は名簿を持たないので、打ち間違いでも受け付ける。
+   * names は名前の口の答え。空の文字は「引けない」、鍵が無いのは口が無いか失敗したときで、確かめようが無いので止めない。
+   */
+  function assigneeNeedsCheck(ref, person, names) {
+    return ref !== person && hasOwn(names, ref) && names[ref] === '';
+  }
+
   /** 名前の口の 1 回の上限（中継の口の MaxNameRefs と同じ）。 */
   const NAME_REFS_MAX = 200;
 
@@ -1225,6 +1236,7 @@
     statusTone: statusTone,
     assigneeChoices: assigneeChoices,
     passAssignee: passAssignee,
+    assigneeNeedsCheck: assigneeNeedsCheck,
     personLabel: personLabel,
     refsToName: refsToName,
     NAME_REFS_MAX: NAME_REFS_MAX,
@@ -2357,6 +2369,7 @@
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
+      askedAssignee: '', // 名前を引けず、確かめてもらっている担当（案件の番号と打った値）
       started: false, // 一覧を 1 回でも読みに行ったか
       gone: new Set(), // 未読にあるのに、開くと「無い」と答えられた番号（読める範囲が変わった案件）
     };
@@ -2733,6 +2746,7 @@
 
     async function openDetail(number) {
       view.openNumber = number;
+      view.askedAssignee = '';
       const generation = view.detailGeneration += 1;
       delete view.picked[number];
       listView.hidden = true;
@@ -2951,8 +2965,8 @@
         showMsg(detailMsg, [failed, reloaded ? fresh : t.conflictStale], 'error');
       }
 
-      /** 担当・承認・種別・区分を変える。**読み直して描き終えるまで操作を止めたままにする。** */
-      async function patch(changes, focusKey) {
+      /** 担当・承認・種別・区分を変える。**読み直して描き終えるまで操作を止めたままにする。** done は変わったときの文。 */
+      async function patch(changes, focusKey, done) {
         lockControls(d, true);
         try {
           const res = await sendPatch(changes);
@@ -2964,7 +2978,34 @@
             sayDetail(c.number, [t.actionFailed, errorMessage(res, t)], 'error');
             return;
           }
-          await reloadSaved(c.number, t.changed, t.changed, focusKey);
+          await reloadSaved(c.number, done || t.changed, done || t.changed, focusKey);
+        } finally {
+          lockControls(d, false);
+        }
+      }
+
+      /**
+       * 打った識別子の人を担当にする。先に名前を引き、引けなければ 1 回だけ止めて確かめてもらう。同じ値で
+       * もう一度押したら送る（名前を見せない相手も担当にできる）。名前を引くあいだも操作を止める。
+       */
+      async function assignTo(ref) {
+        lockControls(d, true);
+        try {
+          const names = view.people.names;
+          if (ref !== person && !view.people.off && !hasOwn(names, ref)) {
+            sayDetail(c.number, t.assigneeChecking);
+            await loadNames([ref], view.people).catch(function () { return false; });
+            if (!detailOpen(c.number)) return;
+          }
+          const asked = JSON.stringify([c.number, ref]);
+          if (assigneeNeedsCheck(ref, person, names) && view.askedAssignee !== asked) {
+            view.askedAssignee = asked;
+            sayDetail(c.number, fmt(t.assigneeUnknown, { ref: ref }), 'error');
+            return;
+          }
+          view.askedAssignee = '';
+          sayDetail(c.number, '');
+          await patch({ assignee_ref: ref }, 'assignee', ref === person ? '' : fmt(t.assigneeDone, { name: personLabel(ref, names, null, t, ref) }));
         } finally {
           lockControls(d, false);
         }
@@ -3090,7 +3131,12 @@
       }
 
       if (can.assign) {
-        const input = h('input', { id: uid('assignee'), class: 'issuepost-input', type: 'text', maxlength: String(REF_MAX), autocomplete: 'off', value: c.assignee_ref || '', 'data-focus-key': 'assignee' });
+        // 候補は、読み込んだ案件に出てくる担当。台帳は名簿を持たないので、担当にできる人の一覧ではない
+        const choices = h('datalist', { id: uid('assignees') }, assigneeChoices(view.cases, person).map(function (ref) {
+          return h('option', { value: ref, text: personLabel(ref, view.people.names, null, t, ref) });
+        }));
+        const input = h('input', { id: uid('assignee'), class: 'issuepost-input', type: 'text', maxlength: String(REF_MAX), autocomplete: 'off', list: choices.id, value: c.assignee_ref || '', 'data-focus-key': 'assignee' });
+        input.addEventListener('input', function () { view.askedAssignee = ''; });
         const setBtn = button(t.assigneeSet, { small: true, primary: true });
         setBtn.addEventListener('click', function () {
           const v = input.value.trim();
@@ -3099,7 +3145,7 @@
             input.focus();
             return;
           }
-          guard(patch({ assignee_ref: v }, 'assignee'));
+          guard(assignTo(v));
         });
         const buttons = [setBtn];
         if (person && c.assignee_ref !== person) {
@@ -3108,7 +3154,7 @@
         if (c.assignee_ref) {
           buttons.push(button(t.assigneeClear, { small: true, onclick: function () { guard(patch({ assignee_ref: null }, 'assignee')); } }));
         }
-        out.push(h('div', { class: 'issuepost-action' }, field(t.assigneeLabel, input), h('div', { class: 'issuepost-inline' }, buttons)));
+        out.push(h('div', { class: 'issuepost-action' }, field(t.assigneeLabel, input), choices, h('div', { class: 'issuepost-inline' }, buttons)));
       }
 
       return out;
