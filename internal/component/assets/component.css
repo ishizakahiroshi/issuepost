@@ -14,6 +14,7 @@
  *   --issuepost-danger        失敗の色
  *   --issuepost-ok            成功の色
  *   --issuepost-drop          画像を持ってきている間の枠の色（既定は主な色）
+ *   --issuepost-mine-bg       自分が報告した行の背景（既定は窓の背景に黄色を少し混ぜた色）
  *   --issuepost-badge-bg      未読の数の背景
  *   --issuepost-badge-text    未読の数の文字
  *   --issuepost-radius        角の丸み
@@ -32,11 +33,19 @@
   --ip-danger: var(--issuepost-danger, #b42318);
   --ip-ok: var(--issuepost-ok, #1a7f37);
   --ip-drop: var(--issuepost-drop, var(--issuepost-accent, #1f5fbf));
+  --ip-mine-bg: var(--issuepost-mine-bg, var(--ip-bg));
   --ip-badge-bg: var(--issuepost-badge-bg, #d1242f);
   --ip-badge-text: var(--issuepost-badge-text, #ffffff);
   --ip-radius: var(--issuepost-radius, 8px);
   --ip-font: var(--issuepost-font, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif);
   --ip-z: var(--issuepost-z-index, 2147483000);
+}
+
+/* 窓の背景に混ぜるので、暗い色のアプリでは暗い黄色になり、文字が読める。混ぜられない古いブラウザでは色を付けない */
+@supports (background: color-mix(in srgb, red 10%, blue)) {
+  .issuepost {
+    --ip-mine-bg: var(--issuepost-mine-bg, color-mix(in srgb, #facc15 12%, var(--ip-bg)));
+  }
 }
 
 .issuepost,
@@ -762,7 +771,7 @@
 
 /* 自分が報告した行 */
 .issuepost .issuepost-case-mine td {
-  background: #fefce8;
+  background: var(--ip-mine-bg);
 }
 
 /* 開けない行（押せない） */
