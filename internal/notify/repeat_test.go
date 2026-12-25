@@ -141,3 +141,63 @@ func TestAnomalyBurstIsToldOnce(t *testing.T) {
 		t.Errorf("一度に来た同じ異常 20 件で %d 回知らせた", got)
 	}
 }
+
+// 一度に届いた同じ異常のうち、先の 1 通が届かなければ、待っていた分で送り直す。
+// 送らなかった案件にも結果の行を残し、知らせた 1 件だけを終わらせても、また知らせ始めない。
+func TestAnomalyBurstSurvivesFailedFirst(t *testing.T) {
+	var tries atomic.Int32
+	st, n, posted := anomalyRoom(t, func(w http.ResponseWriter, _ *http.Request) {
+		first := tries.Add(1) == 1
+		time.Sleep(200 * time.Millisecond)
+		if first {
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	})
+	for id := uint64(1); id <= 5; id++ {
+		n.Dispatch(Event{CaseID: id, Trigger: TriggerNewCase})
+	}
+	n.Wait()
+	if got := posted.Load(); got != 2 {
+		t.Errorf("先の 1 通が届かなかったあと、待っていた分で送り直していない: %d 回", got)
+	}
+	results, told := map[string]int{}, uint64(0)
+	for _, r := range st.rows {
+		results[r.Result]++
+		if r.Result == ResultOK {
+			told = r.CaseID
+		}
+	}
+	if len(st.rows) != 5 || results[ResultHTTPError] != 1 || results[ResultOK] != 1 || results[ResultSkippedRepeat] != 3 {
+		t.Fatalf("案件ごとの結果が残っていない: %+v", st.rows)
+	}
+	st.closed[told] = true
+	n.newCase(6)
+	if got := posted.Load(); got != 2 {
+		t.Errorf("続いている異常をまた知らせた: %d 回", got)
+	}
+}
+
+// 部屋がずっと止まっていても、送る試みは数通で済み、送れなかったことは案件ごとに残る。次に届いた 1 件でまた試す。
+func TestAnomalyBurstToDeadRoom(t *testing.T) {
+	st, n, posted := anomalyRoom(t, func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	for id := uint64(1); id <= 19; id++ {
+		n.Dispatch(Event{CaseID: id, Trigger: TriggerNewCase})
+	}
+	n.Wait()
+	tried := posted.Load()
+	if tried < 2 || tried > 5 || len(st.rows) != 19 {
+		t.Errorf("%d 回試して、結果は %d 行", tried, len(st.rows))
+	}
+	for _, r := range st.rows {
+		if r.Result != ResultHTTPError && r.Result != ResultNotAttempted {
+			t.Errorf("届いていないのに %s と残した", r.Result)
+		}
+	}
+	n.newCase(20)
+	if got := posted.Load(); got != tried+1 {
+		t.Errorf("届いていない異常を次の 1 件で試していない: %d 回", got)
+	}
+}
