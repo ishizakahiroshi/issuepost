@@ -1281,6 +1281,35 @@ func TestRemoveAttachmentMissingAtStore(t *testing.T) {
 	}
 }
 
+// 実体を消せなかったら「消した」と答えず、印も付けない。つながってから送り直せば消える。
+func TestRemoveAttachmentStoreFails(t *testing.T) {
+	for name, removeErr := range map[string]error{
+		"置き場へ届かない": errors.New("synthetic"),
+		"置き場に断られた": fmt.Errorf("%w（423）", blobs.ErrRefused),
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAttachHarness(t)
+			h.ledger.attachFound = true
+			h.ledger.attachment = store.Attachment{ID: 11, Ref: "stuck"}
+			h.files.removeErr = removeErr
+
+			w := h.send(http.MethodDelete, "/v1/cases/app_one-41/attachments/11", keyAppOne, "")
+			wantError(t, w, http.StatusServiceUnavailable, errAttachmentNotRemoved)
+			if h.ledger.lastMark != [2]string{} {
+				t.Errorf("消せなかったのに印を付けている: %+v", h.ledger.lastMark)
+			}
+
+			h.files.removeErr = nil
+			if w := h.send(http.MethodDelete, "/v1/cases/app_one-41/attachments/11", keyAppOne, ""); w.Code != http.StatusOK {
+				t.Fatalf("つながってからも消せない: %d (%s)", w.Code, w.Body.String())
+			}
+			if h.ledger.lastMark != [2]string{"11", store.DeletedByUser} {
+				t.Errorf("印が違う: %+v", h.ledger.lastMark)
+			}
+		})
+	}
+}
+
 // 既に消えている添付へもう一度送っても、同じ答えを返す。
 func TestRemoveAttachmentTwice(t *testing.T) {
 	h := newAttachHarness(t)

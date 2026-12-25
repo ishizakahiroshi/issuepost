@@ -95,8 +95,10 @@ You need Go 1.26 and MariaDB 10.6 or later.
 
 To put the report window and the case list inside your app, add the relay described in
 **[docs/relay.md](docs/relay.md)** (Japanese; Go package and PHP sample). If you accept attachments,
-schedule `issuepost cleanup` once a day, even if you set no expiry: it retries files that someone
-removed while the file store was unreachable. It also deletes attachments past
+schedule `issuepost cleanup` once a day, even if you set no expiry: it retries files that are recorded
+as removed but may still be in the file store, such as those removed with an earlier version while the
+store was unreachable. (The current version answers 503 `attachment_not_removed` in that case and
+records nothing, so you can remove the file again later.) It also deletes attachments past
 `attachment_days_after_close`. Nothing expires until you schedule it, and
 `issuepost cleanup -dry-run` shows what would go.
 

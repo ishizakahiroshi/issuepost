@@ -186,7 +186,7 @@ func removedRefs(refs ...string) []store.RemovedAttachment {
 	return out
 }
 
-// 人が消したときに置き場へ届かなかった実体を消し直す。もう無いものは失敗に数えず、期限の数字にも印にも触らない。
+// 人が消した扱いなのに置き場に残っている実体を消し直す。もう無いものは失敗に数えず、期限の数字にも印にも触らない。
 // 期限を決めたアプリが無くても動く。
 func TestLeftoversAreRemoved(t *testing.T) {
 	l := newLedger()
