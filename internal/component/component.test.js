@@ -830,6 +830,18 @@ test('replyLanded は、本人の同じ文の返事が増えたときだけ「�
   assert.equal(c.replyLanded(before, null, sent, 'u-3001'), false);
 });
 
+test('unsentStatus は、入っていなかった状態を、ほかの人が変えていないときだけ戻す', () => {
+  const before = { status: 'new' };
+  const sent = { status: 'done', reply: '直しました' };
+  assert.equal(c.unsentStatus(before, { status: 'new' }, sent), 'keep');
+  // ほかの人が別の状態にした・同じ状態にした
+  assert.equal(c.unsentStatus(before, { status: 'doing' }, sent), 'moved');
+  assert.equal(c.unsentStatus(before, { status: 'done' }, sent), '');
+  // 状態は送っていない・読み直せていない
+  assert.equal(c.unsentStatus(before, { status: 'doing' }, { reply: '直しました' }), '');
+  assert.equal(c.unsentStatus(before, null, sent), '');
+});
+
 test('repliedMessage は、今回の保存より後の結果だけで文を変える', () => {
   const since = '2026-12-04T05:40:33Z';
   const later = '2026-12-04T05:40:34Z';

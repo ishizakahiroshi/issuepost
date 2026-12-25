@@ -225,6 +225,8 @@
       replyFailed: '送れませんでした。書いた返事は残っています。',
       replyUnknown: '届いたかどうか分かりません。上の状態と返事を確かめて、入っていなければもう一度送ってください。書いた返事は残っています。',
       replyChecking: '届いたかどうか分かりません。確かめています…',
+      replyStatusKept: '選んだ状態も残しています。',
+      replyStatusMoved: 'ほかの人が状態を変えたので、状態の選択はいまの値に戻りました。変えるときは、選び直してから送ってください。',
       replyUncheckable: '届いたかどうかを確かめられませんでした。もう一度送ると、同じ返事が 2 つになるかもしれません。少し待ってから一覧に戻って開き直し、入っていないことを確かめてから送ってください。書いた返事は残っています。',
       replyRestored: '前に書きかけた返事を戻しました。',
       // 「誰待ち」の見せ方。台帳の語彙が waiting_label を返せばそちらを使う。
@@ -725,6 +727,16 @@
     return hasOwn(changes, 'status') && after.status === changes.status;
   }
 
+  /**
+   * 送った返事と状態が台帳に入っていなかったとき、選んでいた状態をどうするか。
+   * 'keep' は状態の欄へ戻す（戻さないと、送り直したときに返事だけが入る）。ほかの人が先に変えていたら 'moved' で、
+   * 戻さずに伝える。状態を送っていないか、もうその状態なら空。
+   */
+  function unsentStatus(before, after, changes) {
+    if (!before || !after || !changes || !hasOwn(changes, 'status') || after.status === changes.status) return '';
+    return after.status === before.status ? 'keep' : 'moved';
+  }
+
   /** 台帳が画像を受け付ける設定か。受け付けない台帳は、語彙の枚数を 0 で返す（前の版の台帳には欄が無い）。 */
   function takesImages(vocab) {
     return !(vocab && vocab.attachments && vocab.attachments.max_files === 0);
@@ -1204,6 +1216,7 @@
     approvalReasonText: approvalReasonText,
     outcomeUnknown: outcomeUnknown,
     replyLanded: replyLanded,
+    unsentStatus: unsentStatus,
     takesImages: takesImages,
     imageResendable: imageResendable,
     imageFailText: imageFailText,
@@ -3056,7 +3069,18 @@
             replyDrafts.delete(replyKey(c.number));
             return saved('')(got);
           }, '', true);
-          if (!landed) sayDetail(c.number, latest ? t.replyUnknown : t.replyUncheckable, 'error');
+          if (landed) return;
+          if (!latest) {
+            sayDetail(c.number, t.replyUncheckable, 'error');
+            return;
+          }
+          // 描き直すと状態の欄はいまの値に戻る。送り直したときに返事だけが入らないよう、選んでいた状態を戻す
+          const unsent = unsentStatus(c, latest, changes);
+          const statusSel = detailView.querySelector('[data-focus-key="status"]');
+          if (unsent === 'keep' && statusSel) statusSel.value = changes.status;
+          sayDetail(c.number, [t.replyUnknown,
+            unsent === 'keep' && statusSel ? t.replyStatusKept : '',
+            unsent === 'moved' ? t.replyStatusMoved : ''], 'error');
         } finally {
           lockControls(d, false);
         }
