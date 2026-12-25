@@ -1,4 +1,4 @@
-// 期限の来た添付の抽出と、定期実行の記録（設計文書 §6）。
+// 定期の片づけが見る添付の抽出と、定期実行の記録（設計文書 §6）。
 package store
 
 import (
@@ -42,6 +42,48 @@ func (s *Store) ExpiredAttachments(ctx context.Context, source string, before ti
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: 期限の来た添付を読み切れない")
+	}
+	return out, nil
+}
+
+// RemovedAttachment は人が消した添付 1 件。
+type RemovedAttachment struct {
+	ID  uint64
+	Ref string
+}
+
+// 消した日時の新しい順。1 回で見る件数に上限があるので、古い案件の添付を今日消した分も入るようにする。
+//
+// **同じ実体を指す、まだ在る添付が 1 つでもあれば外す。**置き場の名前に乱数が入る前の行は、同じ案件に同じ
+// ファイルを 2 回付けると同じ ref になる。外さないと、残してある添付の実体を消してしまう。
+const removedAttachmentsSQL = `
+SELECT a.id, a.ref
+  FROM case_attachments a
+ WHERE a.deleted_reason = '` + DeletedByUser + `'
+   AND NOT EXISTS (SELECT 1 FROM case_attachments o WHERE o.ref = a.ref AND o.deleted_at IS NULL)
+ ORDER BY a.deleted_at DESC, a.id DESC LIMIT ?`
+
+// RemovedAttachments は、人が消した添付を新しい順に limit 件まで返す。
+//
+// 実体が残っているかは台帳では分からない（消したときに置き場へ届かなくても、記録は進めてある）。
+// 呼ぶ側がもう一度消しに行って確かめる。
+func (s *Store) RemovedAttachments(ctx context.Context, limit int) ([]RemovedAttachment, error) {
+	rows, err := s.db.QueryContext(ctx, removedAttachmentsSQL, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: 人が消した添付を引けない")
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []RemovedAttachment
+	for rows.Next() {
+		var a RemovedAttachment
+		if err := rows.Scan(&a.ID, &a.Ref); err != nil {
+			return nil, fmt.Errorf("store: 人が消した添付を読めない")
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: 人が消した添付を読み切れない")
 	}
 	return out, nil
 }

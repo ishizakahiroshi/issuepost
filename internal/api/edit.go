@@ -98,12 +98,51 @@ type patchRequest struct {
 	// ResendApproval は、承認待ちの案件の「承認をお願いします」を、いま承認できる人へ送り直す。
 	// これも、ほかの項目と一緒には書けない。
 	ResendApproval bool `json:"resend_approval"`
+	// Expected は、変える人の画面に出ていた値（任意）。いまの値と違えば、何も書かずに 409 で断る。
+	Expected *expectedRequest `json:"expected"`
 
 	// ActorRef は変えた人。自動で変わるもの（期限切れの繰り上げなど）では空でよい。
 	// **身元のヘッダーがあるときは捨てて、ヘッダーの人にする。**
 	ActorRef string `json:"actor_ref"`
 	// Note は理由。却下の理由などが入り、この変更で残る経緯の行すべてに付く。
 	Note string `json:"note"`
+}
+
+// expectedRequest は、変える人の画面に出ていた値。書いた項目だけを確かめる。
+type expectedRequest struct {
+	Kind          nullable `json:"kind"`
+	Category      nullable `json:"category"` // 区分の無い案件は空文字
+	Status        nullable `json:"status"`
+	ApprovalState nullable `json:"approval_state"`
+	AssigneeRef   nullable `json:"assignee_ref"` // 担当がいなければ null
+}
+
+// decode は形だけを確かめて、台帳へ渡す形にする。
+//
+// **設定の一覧とは照合しない。**設定から外した種別や状態の案件も残っていて、照合すると、
+// その案件だけ付け直せなくなる。
+func (e *expectedRequest) decode() (*store.Expected, bool) {
+	if e == nil {
+		return nil, true
+	}
+	for _, v := range []nullable{e.Kind, e.Status, e.ApprovalState} {
+		if v.null || (v.set && v.value == "") || utf8.RuneCountInString(v.value) > maxShortRunes || !isPrintable(v.value) {
+			return nil, false
+		}
+	}
+	if e.Category.null || utf8.RuneCountInString(e.Category.value) > maxCategoryRunes || !isPrintable(e.Category.value) {
+		return nil, false
+	}
+	if e.AssigneeRef.set && !e.AssigneeRef.null && !isRef(e.AssigneeRef.value) {
+		return nil, false
+	}
+	return &store.Expected{
+		Kind:          e.Kind.text(),
+		Category:      e.Category.text(),
+		Status:        e.Status.text(),
+		ApprovalState: e.ApprovalState.text(),
+		Assignee:      e.AssigneeRef.text(),
+	}, true
 }
 
 // resendWhat は、送り直しだけの要求で何を送り直すか。
@@ -200,6 +239,11 @@ func (s *Server) handlePatchCase(w http.ResponseWriter, r *http.Request, number 
 	if errors.Is(err, store.ErrApproveRequired) {
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errRoleRequired), oplog.Str("role", RoleApprove))
 		respond.Error(w, http.StatusForbidden, errRoleRequired)
+		return
+	}
+	if errors.Is(err, store.ErrCaseChanged) {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errCaseChanged))
+		respond.Error(w, http.StatusConflict, errCaseChanged)
 		return
 	}
 	if err != nil {
@@ -430,8 +474,13 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, resendWhat, int,
 	if req.AssigneeRef.set && !req.AssigneeRef.null && !isRef(req.AssigneeRef.value) {
 		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 	}
+	expected, ok := req.Expected.decode()
+	if !ok {
+		return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
+	}
 
 	ch := store.Changes{
+		Expected:      expected,
 		Kind:          req.Kind.text(),
 		Category:      req.Category.text(),
 		Status:        req.Status.text(),
@@ -449,8 +498,12 @@ func (s *Server) decodeChanges(r *http.Request) (store.Changes, resendWhat, int,
 		terminal := s.cfg.Statuses.IsTerminal(req.Status.value)
 		ch.Terminal = &terminal
 	}
+	if req.ApprovalState.set {
+		hold := req.ApprovalState.value == s.cfg.Approvals.Hold
+		ch.Hold = &hold
+	}
 	if req.Resend || req.ResendApproval {
-		if !ch.Empty() || req.Note != "" || (req.Resend && req.ResendApproval) {
+		if !ch.Empty() || req.Note != "" || req.Expected != nil || (req.Resend && req.ResendApproval) {
 			return store.Changes{}, resendNone, http.StatusBadRequest, respond.InvalidRequest
 		}
 		if req.ResendApproval {

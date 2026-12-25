@@ -59,3 +59,44 @@ func TestTriageStaysOutOfReporterViews(t *testing.T) {
 		}
 	}
 }
+
+// 混雑で捨てた知らせ（宛先の無い not_attempted の行）が最後の出来事なら、それを送り直す。
+// 宛先のある行だけを見ると、1 つ前の知らせが届いて「送信済み」に変わり、捨てた返事に気づけない。
+func TestLastNoticeCountsDropped(t *testing.T) {
+	want := `(d.person_ref IS NOT NULL OR (d.result = 'not_attempted' AND d.trigger_type <> 'new_case'))`
+	if !strings.Contains(lastNoticeSQL, want) {
+		t.Errorf("捨てた知らせを数えていない:\n%s", lastNoticeSQL)
+	}
+}
+
+// 送れなかった数は、報告した側への知らせと、運営の部屋への知らせを分けて数える。
+// 捨てた分は、同じ出来事を後で誰かへ送っていれば数えない（結果はその人の行が持つ）。
+func TestNotifyFailedSplitsRoom(t *testing.T) {
+	for _, want := range []string{
+		"COUNT(CASE WHEN d.trigger_type <> 'new_case' THEN 1 END)",
+		"COUNT(CASE WHEN d.trigger_type = 'new_case' THEN 1 END)",
+		"(d.person_ref IS NULL AND d.result = 'not_attempted' AND o.person_ref IS NOT NULL)",
+	} {
+		if !strings.Contains(notifyFailedSQL, want) {
+			t.Errorf("%q が無い:\n%s", want, notifyFailedSQL)
+		}
+	}
+}
+
+// 「同じです」を押した人の未読は、押した後の動きだけで付く。案件を入れたときの状態と承認の行は
+// 報告した人の名前で残るので、押す前まで数えると、押しただけで自分に未読が付く。
+func TestUnreadStartsWhenJoined(t *testing.T) {
+	q := strings.Join(strings.Fields(unreadSQL), " ")
+	for _, want := range []string{
+		"CAST('1000-01-01 00:00:00' AS DATETIME) AS since FROM cases c WHERE c.reporter_ref = ?",
+		"p.reported_at AS since FROM case_people p",
+		"e.actor_ref <> ? AND e.occurred_at > x.since",
+		"y.author_ref <> ? AND y.replied_at > x.since",
+		// 報告した本人が押していても、同じ案件を 2 行にしない。検知した異常は reporter_ref が NULL
+		"(c.reporter_ref IS NULL OR c.reporter_ref <> p.reporter_ref)",
+	} {
+		if !strings.Contains(q, want) {
+			t.Errorf("%q が無い:\n%s", want, unreadSQL)
+		}
+	}
+}

@@ -1,12 +1,20 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/ishizakahiroshi/doorpost/config"
+
+	"github.com/ishizakahiroshi/issuepost/relay"
 )
 
 // テストの fixture はすべて合成データ。
@@ -100,20 +108,31 @@ func TestDecodeExample(t *testing.T) {
 func TestExampleFileLoads(t *testing.T) {
 	path := filepath.Join("..", "..", "config.example.toml")
 	var raw Config
-	err := config.Load(path, &raw)
-	if err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") {
-		t.Fatalf("雛形の鍵のままで起動できてしまう: %v", err)
+	if err := config.Load(path, &raw); err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") {
+		t.Fatalf("雛形のままで起動できてしまう: %v", err)
 	}
 
 	src, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("%s が読めない: %v", path, err)
 	}
+	// 合言葉も見本のままでは起動しない（下の試験）ので、合成の値に差し替える。
+	src = regexp.MustCompile(`keys(\s*)= \["replace-me-[^"]*"\]`).ReplaceAllFunc(src, func(m []byte) []byte {
+		sum := sha256.Sum256(m)
+		return []byte(`keys = ["` + hex.EncodeToString(sum[:]) + `"]`)
+	})
 	const sample = `key_base64 = "cmVwbGFjZS1tZS13aXRoLTMyLXJhbmRvbS1ieXRlcyE="`
 	if !strings.Contains(string(src), sample) {
 		t.Fatal("雛形の鍵の行が見つからない")
 	}
 	// 合成の 32 バイト（"synthetic-key-for-tests-only-32b"）に差し替える。
+	keysOnly := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(keysOnly, src, 0o600); err != nil {
+		t.Fatalf("写しを書けない: %v", err)
+	}
+	if err := config.Load(keysOnly, &raw); err == nil || !strings.Contains(err.Error(), "notify.keys[0]") {
+		t.Fatalf("雛形の暗号の鍵のままで起動できてしまう: %v", err)
+	}
 	replaced := strings.Replace(string(src), sample, `key_base64 = "c3ludGhldGljLWtleS1mb3ItdGVzdHMtb25seS0zMmI="`, 1)
 	copyPath := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(copyPath, []byte(replaced), 0o600); err != nil {
@@ -144,6 +163,26 @@ func TestExampleFileLoads(t *testing.T) {
 	}
 	if cfg.Label("ja", "bug") == "bug" {
 		t.Error("雛形の言葉が読めていない")
+	}
+}
+
+// 見本の合言葉は公開されている。1 つでも書き換え忘れたら起動しない（どのアプリのものかは伝え、値は出さない）。
+func TestSampleAppKeysAreRejected(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "config.example.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := regexp.MustCompile(`"replace-me-with-a[^"]*"|"replace-me-with-openssl[^"]*"`).FindAllString(string(src), -1)
+	if len(samples) != 3 {
+		t.Fatalf("雛形の合言葉が %d 個見つかった（3 個のはず）", len(samples))
+	}
+	for _, sample := range samples {
+		_, err := decode(t, strings.Replace(exampleTOML, `"`+keyConsole+`"`, sample, 1))
+		if err == nil || !strings.Contains(err.Error(), "見本の設定の値のまま") || !strings.Contains(err.Error(), "operator_console") {
+			t.Errorf("見本の合言葉のままで起動できてしまう: %v", err)
+		} else if strings.Contains(err.Error(), "replace-me") {
+			t.Errorf("合言葉の値がエラー文に出ている: %v", err)
+		}
 	}
 }
 
@@ -237,6 +276,22 @@ tenant = ["*"]
 			strings.Replace(exampleTOML, `values = ["bug", "request", "question", "note"]`, `values = []`, 1),
 		},
 		{
+			"種別が表の列（32 文字）より長い",
+			strings.Replace(exampleTOML, `values = ["bug",`, `values = ["`+strings.Repeat("k", 33)+`", "bug",`, 1),
+		},
+		{
+			"承認状態に改行がある",
+			strings.Replace(exampleTOML, `"rejected", "on_hold"]`, `"rejected", "on_hold", "a\nb"]`, 1),
+		},
+		{
+			"案件を入れる source が、番号に使えない文字",
+			strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["アプリ"]`, 1),
+		},
+		{
+			"案件を入れる source が、表の列（100 文字）より長い",
+			strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["`+strings.Repeat("a", 101)+`"]`, 1),
+		},
+		{
 			"データベースの名前が空",
 			strings.Replace(exampleTOML, `name     = "issuepost"`, `name     = ""`, 1),
 		},
@@ -301,5 +356,60 @@ func TestScopeMatching(t *testing.T) {
 	single := &Scope{App: "c", Source: []string{"app_one"}, Tenant: []string{"tenant_a"}}
 	if v, ok := single.DefaultTenant(); !ok || v != "tenant_a" {
 		t.Errorf("顧客が 1 つならそれになるはず: %q %v", v, ok)
+	}
+}
+
+// 表の列の長さちょうどの値は、起動できる。
+func TestVocabularyAtColumnLimitPasses(t *testing.T) {
+	toml := strings.Replace(exampleTOML, `values = ["bug",`, `values = ["`+strings.Repeat("種", 32)+`", "bug",`, 1)
+	toml = strings.Replace(toml, `source = ["app_one"]`, `source = ["`+strings.Repeat("a", 100)+`"]`, 1)
+	if _, err := decode(t, toml); err != nil {
+		t.Errorf("保存できる長さなのに起動しない: %v", err)
+	}
+}
+
+// source の列は ASCII なら空白も入る。前から動いている設定を、版を上げただけで断らない。
+func TestSourceWithSpacePasses(t *testing.T) {
+	cfg, err := decode(t, strings.Replace(exampleTOML, `source = ["app_one"]`, `source = ["app one"]`, 1))
+	if err != nil {
+		t.Fatalf("表に入る source を断っている: %v", err)
+	}
+	if got, ok := cfg.Scopes[0].IntakeSource(); !ok || got != "app one" {
+		t.Errorf("source = %q, %v", got, ok)
+	}
+	if got := cfg.SourcesClosedToRelay(); len(got) != 1 || got[0] != "app one" {
+		t.Errorf("中継の口から開けない source を挙げていない: %q", got)
+	}
+}
+
+// 英数字と「_」「-」「.」だけの source と、番号を採らない範囲（"*"）は挙げない。同じ source は 1 回だけ。
+func TestSourcesClosedToRelay(t *testing.T) {
+	cfg := &Config{Scopes: []Scope{
+		{Source: []string{"App_one-2.x"}}, {Source: []string{"*"}}, {Source: []string{"a b", "c"}},
+		{Source: []string{"app/two"}}, {Source: []string{"app two"}}, {Source: []string{"app two"}},
+	}}
+	if got := cfg.SourcesClosedToRelay(); strings.Join(got, ",") != "app/two,app two" {
+		t.Errorf("挙げた source が違う: %q", got)
+	}
+}
+
+// 挙げるかどうかが、中継の口の実際の通し方とそろっている（片方だけ直して食い違わないように）。
+func TestSourcesClosedToRelayMatchesRelay(t *testing.T) {
+	reached := false
+	ledger := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	defer ledger.Close()
+	h, err := relay.New(relay.Config{LedgerURL: ledger.URL, Token: keyAppOne, Base: "/kaizen",
+		Identify: func(*http.Request) (relay.Identity, error) { return relay.Identity{Person: "u-1001"}, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for c := byte(' '); c <= '~'; c++ {
+		src := "a" + string(rune(c)) + "b"
+		reached = false
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/kaizen/v1/cases/"+url.PathEscape(src+"-1"), nil))
+		closed := len((&Config{Scopes: []Scope{{Source: []string{src}}}}).SourcesClosedToRelay()) == 1
+		if closed == reached {
+			t.Errorf("source %q: 挙げたか=%v、中継の口を通ったか=%v", src, closed, reached)
+		}
 	}
 }

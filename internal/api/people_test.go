@@ -803,8 +803,9 @@ func TestGetAttachment(t *testing.T) {
 		}
 	}
 
-	// 同時に返す数の上限に当たっていれば、待たせずに断る。
+	// 同時に返す数の上限に当たったまま空かなければ断る。
 	h = setup()
+	h.srv.attachGetWait = 10 * time.Millisecond
 	for i := 0; i < maxConcurrentAttachmentGets; i++ {
 		h.srv.attachGets <- struct{}{}
 	}
@@ -1310,7 +1311,7 @@ func TestNewCaseDispatch(t *testing.T) {
 		t.Fatalf("既にあったもので知らせた: %+v", n.snapshot())
 	}
 
-	// 新しく検知した異常は知らせる。同じ指紋で既にあったもの（Existed）は知らせない。
+	// 新しく検知した異常は知らせる。既にあったもの（Existed）は知らせない。
 	detected := `{"origin":"detected","kind":"bug","title":"t","body":"b","fingerprint":"` + fingerprint + `"}`
 	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new"}
 	h.post(keyAppOne, detected)
@@ -1321,7 +1322,7 @@ func TestNewCaseDispatch(t *testing.T) {
 	h.ledger.created = store.Created{ID: 100, Number: "app_one-100", Status: "new", Existed: true}
 	h.post(keyAppOne, detected)
 	if len(n.snapshot()) != 2 {
-		t.Errorf("同じ指紋の異常で 2 回知らせた: %+v", n.snapshot())
+		t.Errorf("既にあった異常で 2 回知らせた: %+v", n.snapshot())
 	}
 }
 
@@ -1353,7 +1354,8 @@ func (s *noticeStore) RecordDeliveries(_ context.Context, rows []store.Delivery)
 	s.delivered = append(s.delivered, rows...)
 	return nil
 }
-func (s *noticeStore) MarkReplyDelivered(context.Context, uint64) error { return nil }
+func (s *noticeStore) RoomKnowsAnomaly(context.Context, uint64) (bool, error) { return false, nil }
+func (s *noticeStore) MarkReplyDelivered(context.Context, uint64) error       { return nil }
 
 // 中継へ届かなくても、状態の変更は 200 で返る。届かなかったことは理由つきで残る。
 func TestDeliveryFailureDoesNotFailRequest(t *testing.T) {
@@ -1403,5 +1405,70 @@ env = "staging"
 	if d.PersonRef != otherPerson || d.Route != notify.RouteRelay || d.Result != notify.ResultNetwork ||
 		d.CaseID != 41 || d.TriggerID != 5 {
 		t.Errorf("記録が違う: %+v", d)
+	}
+}
+
+// 承認の理由は、理由を知らせで受け取る人と、運営・承認をする人だけに見せる。ほかの人には欄ごと付けない。
+func TestApprovalReasonVisibility(t *testing.T) {
+	const reason = "同じことが設定でできます。"
+	get := func(kase store.Case, x store.ApprovalNote, involved bool, headers ...string) string {
+		t.Helper()
+		h := newHarnessWith(t, twoTenants(exampleTOML))
+		h.ledger.item, h.ledger.itemFound = kase, true
+		h.ledger.extras = store.Extras{Approval: x}
+		h.ledger.involved = map[uint64]bool{41: involved}
+		w := h.as(http.MethodGet, "/v1/cases/app_one-41", keyAppOne, "", headers...)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status が違う: %d (%s)", w.Code, w.Body.String())
+		}
+		return w.Body.String()
+	}
+	kase := store.Case{ID: 41, Number: "app_one-41", ReporterRef: person, TenantRef: "tenant_a", ApprovalState: "rejected"}
+	note := store.ApprovalNote{State: "rejected", Note: reason}
+	other := []string{HeaderPerson, otherPerson, HeaderTenant, "tenant_a"}
+	// 別の顧客にいて、tenant_a の案件を読むことだけを許された人。
+	reader := func(ref string, more ...string) []string {
+		return append([]string{HeaderPerson, ref, HeaderTenant, "tenant_b", HeaderReadTenants, "tenant_a"}, more...)
+	}
+	for _, c := range []struct {
+		name     string
+		headers  []string
+		involved bool
+		want     bool
+	}{
+		{"身元の無い呼び出し", nil, false, true},
+		{"報告した本人", []string{HeaderPerson, person, HeaderTenant, "tenant_a"}, false, true},
+		{"同じですを押した人", other, true, true},
+		{"operate の人", append(other[:4:4], HeaderRoles, "operate"), false, true},
+		{"approve の人", append(other[:4:4], HeaderRoles, "approve"), false, true},
+		{"関わっていない同じ顧客の人", other, false, false},
+		{"assign だけの人", append(other[:4:4], HeaderRoles, "assign"), false, false},
+		{"読むだけの別の顧客の approve の人", reader(otherPerson, HeaderRoles, "approve"), false, false},
+		{"別の顧客の同じ識別子の人", reader(person), true, false},
+	} {
+		if got := strings.Contains(get(kase, note, c.involved, c.headers...), `"approval_reason":"`+reason+`"`); got != c.want {
+			t.Errorf("%s: 理由が見えるか = %v（%v のはず）", c.name, got, c.want)
+		}
+	}
+	// 理由が無い・いまの承認の理由ではない（引く間に変わった）ときは、欄が無い。
+	for name, x := range map[string]store.ApprovalNote{
+		"理由が無い": {State: "rejected"}, "別の承認の理由": {State: "approved", Note: reason},
+	} {
+		if body := get(kase, x, false); strings.Contains(body, "approval_reason") {
+			t.Errorf("%s のに欄がある: %s", name, body)
+		}
+	}
+	// 一覧と書き換えの応答には付けない。
+	h := newHarness(t)
+	h.ledger.list = []store.Case{kase}
+	h.ledger.item, h.ledger.itemFound = kase, true
+	h.ledger.extras = store.Extras{Approval: note}
+	for _, w := range []string{
+		h.get(keyAppOne, "/v1/cases").Body.String(),
+		h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, `{"status":"done"}`).Body.String(),
+	} {
+		if strings.Contains(w, "approval_reason") {
+			t.Errorf("詳細でない応答に理由がある: %s", w)
+		}
 	}
 }

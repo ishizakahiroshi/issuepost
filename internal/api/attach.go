@@ -11,6 +11,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,6 +21,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -61,9 +64,11 @@ var browserImageTypes = map[string]bool{
 // 添付の部の名前。multipart の中でこの名前の部だけを見る。
 const filePartName = "file"
 
-// blobNameRunes は置き場に付ける名前の長さの上限。
-// 置き場の側にも名前の長さの制限があるので、こちらで先に収める。
-const blobNameRunes = 120
+// blobNameBytes は置き場に付ける名前の長さの上限。
+//
+// 置き場の側にも名前の長さの制限があるので、こちらで先に収める。**文字数ではなくバイト数で見る。**
+// 多くのファイルシステムの上限は 255 バイトで、日本語の名前は 1 文字が 3 バイトになる。
+const blobNameBytes = 200
 
 // Files は添付の実体の置き場。テストで差し替えられるように口だけを取る。
 type Files interface {
@@ -89,6 +94,12 @@ const (
 // 1 件ぶんを丸ごとメモリに置く（sha256 を確かめてから返すため）ので、
 // 同時の数を絞って、置く量の上限を「1 件の上限 × この数」に収める。
 const maxConcurrentAttachmentGets = 4
+
+// defaultAttachmentGetWait は、上の数に空きができるのを待つ時間。
+//
+// 詳細の画面は、付いている画像（既定で 5 枚まで）の縮小表示を一度に読む。待たせずに断ると、
+// ふつうに開いただけで 1 枚が割れた絵になる。
+const defaultAttachmentGetWait = 5 * time.Second
 
 // servedExt は、その場で開く種類ごとに、ファイル名に許す拡張子。先頭が付け直すときの形。
 var servedExt = map[string][]string{
@@ -194,18 +205,14 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		mimeType = sniffed
 	}
 
-	// 置き場の上限に当たっていないかを、置く前に見る。
-	used, err := s.ledger.UsedBytes(r.Context())
-	if err != nil {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errLedgerUnavailable))
-		respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+	// 枚数と置き場の上限に当たっていないかを、置く前に見て、この 1 件ぶんの席を取る。
+	seat, status, code := s.takeSeat(r.Context(), target.ID, limited, uint64(len(data)))
+	if code != "" {
+		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", code))
+		respond.Error(w, status, code)
 		return
 	}
-	if used+uint64(len(data)) > uint64(s.cfg.Attachments.TotalLimitBytes) {
-		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errStoreFull))
-		respond.Error(w, http.StatusInsufficientStorage, errStoreFull)
-		return
-	}
+	defer seat.leave()
 
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
@@ -213,14 +220,21 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	// **置いてから行を入れる。**先に行を入れると、置くのに失敗したときに
 	// 実体の無い参照が残る。逆の順なら、失敗したぶんは置き場の孤児で済み、
 	// こちらから消しに行ける。
-	ref, err := s.files.Put(r.Context(), blobName(number, digest, filename), data)
+	name := blobName(number, digest, filename)
+	ref, err := s.files.Put(r.Context(), name, data)
 	if err != nil {
+		// 置けたのに返事だけが届かなかったこともある（時間切れ・相手が切れた）ので、消しに行く。
+		s.discardBlob(app.Name, name)
 		s.logger.Print(oplog.Str("app", app.Name), oplog.Str("error", errAttachmentsOff))
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentsOff)
 		return
 	}
 
-	id, found, err := s.ledger.AddAttachment(r.Context(), c.filter(), number, store.NewAttachment{
+	// **ここからは、相手が切れても続ける。**置いた実体に行が付かないまま止まると、期限の片づけにも
+	// 容量の計算にも入らない実体が残る。
+	saveCtx, cancel := afterPut(r.Context())
+	defer cancel()
+	id, found, err := seat.add(saveCtx, c.filter(), number, store.NewAttachment{
 		Ref:       ref,
 		Filename:  filename,
 		Mime:      mimeType,
@@ -229,15 +243,7 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 	})
 	if err != nil || !found {
 		// 行が入らなかったので、置いたものを引き取る。
-		// 消せなくても、記録に無い実体が 1 つ残るだけで、参照は生まれない。
-		if rmErr := s.files.Remove(r.Context(), ref); rmErr != nil {
-			s.logger.Print(
-				oplog.Str("app", app.Name),
-				oplog.Str("op", "attach"),
-				oplog.Str("error", "orphan_blob"),
-				oplog.Str("ref", ref),
-			)
-		}
+		s.discardBlob(app.Name, ref)
 		if err != nil {
 			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
 			return
@@ -260,6 +266,104 @@ func (s *Server) handleAddAttachment(w http.ResponseWriter, r *http.Request, num
 		Size:     uint64(len(data)),
 		SHA256:   digest,
 	})
+}
+
+// attachSeats は、受け取っている途中（まだ台帳に行が無い）の添付の数と大きさ。
+//
+// 台帳の行だけを数えると、同時に来た要求がどれも「まだ空きがある」と読み、全部が上限を越えて通る。
+// 台帳は 1 つのプロセスで動くので、途中のぶんはここで数えれば足りる。
+type attachSeats struct {
+	mu    sync.Mutex
+	files map[uint64]int // 案件ごとの枚数
+	bytes uint64
+}
+
+// attachSeat は、受け取っている途中の添付 1 件ぶん。
+type attachSeat struct {
+	s      *Server
+	caseID uint64
+	size   uint64
+	left   bool
+}
+
+// takeSeat は、台帳の行と受け取っている途中のぶんを合わせて上限を見て、席を取る。
+// code が空なら成功。limited は、1 件に付けられる枚数の上限が掛かる人か。
+func (s *Server) takeSeat(ctx context.Context, caseID uint64, limited bool, size uint64) (*attachSeat, int, respond.Code) {
+	ctx, cancel := context.WithTimeout(ctx, afterPutTimeout)
+	defer cancel()
+	s.seats.mu.Lock()
+	defer s.seats.mu.Unlock()
+
+	if limited {
+		n, err := s.ledger.LiveAttachments(ctx, caseID)
+		if err != nil {
+			return nil, http.StatusServiceUnavailable, errLedgerUnavailable
+		}
+		if n+s.seats.files[caseID] >= s.cfg.Attachments.maxFilesPerReport() {
+			return nil, http.StatusConflict, errTooManyFiles
+		}
+	}
+	used, err := s.ledger.UsedBytes(ctx)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, errLedgerUnavailable
+	}
+	if used+s.seats.bytes+size > uint64(s.cfg.Attachments.TotalLimitBytes) {
+		return nil, http.StatusInsufficientStorage, errStoreFull
+	}
+	s.seats.files[caseID]++
+	s.seats.bytes += size
+	return &attachSeat{s: s, caseID: caseID, size: size}, 0, ""
+}
+
+// add は台帳に行を足し、席を空ける。**間に数えさせない**（行と席の両方で 2 回数えると、
+// 空きがあるのに断る）。
+func (a *attachSeat) add(ctx context.Context, f store.Filter, number string, n store.NewAttachment) (uint64, bool, error) {
+	a.s.seats.mu.Lock()
+	defer a.s.seats.mu.Unlock()
+	defer a.leaveLocked()
+	return a.s.ledger.AddAttachment(ctx, f, number, n)
+}
+
+// leave は席を空ける。何回呼んでも 1 回ぶん。
+func (a *attachSeat) leave() {
+	a.s.seats.mu.Lock()
+	defer a.s.seats.mu.Unlock()
+	a.leaveLocked()
+}
+
+func (a *attachSeat) leaveLocked() {
+	if a.left {
+		return
+	}
+	a.left = true
+	a.s.seats.bytes -= a.size
+	if a.s.seats.files[a.caseID]--; a.s.seats.files[a.caseID] == 0 {
+		delete(a.s.seats.files, a.caseID)
+	}
+}
+
+// afterPutTimeout は、置いたあとの保存と引き取りにかける時間の上限。
+const afterPutTimeout = 10 * time.Second
+
+// afterPut は、要求の相手が切れても止まらない、時間の上限だけを持つ context を返す。
+func afterPut(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), afterPutTimeout)
+}
+
+// discardBlob は、行の付かなかった実体を置き場から引き取る。
+//
+// 消せなくても、記録に無い実体が 1 つ残るだけで、参照は生まれない。運用ログに参照を残す。
+func (s *Server) discardBlob(app, ref string) {
+	ctx, cancel := afterPut(context.Background())
+	defer cancel()
+	if err := s.files.Remove(ctx, ref); err != nil && !errors.Is(err, blobs.ErrNotFound) {
+		s.logger.Print(
+			oplog.Str("app", app),
+			oplog.Str("op", "attach"),
+			oplog.Str("error", "orphan_blob"),
+			oplog.Str("ref", ref),
+		)
+	}
 }
 
 // readFilePart は multipart の中から 1 つぶんのファイルを読む。
@@ -357,15 +461,14 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		return
 	}
 
-	// 同時に返す数を絞る。待たせずに断る（待たせると、遅い読み手が列を塞ぐ）。
-	select {
-	case s.attachGets <- struct{}{}:
-		defer func() { <-s.attachGets }()
-	default:
+	// 同時に返す数を絞る。空くまで少しだけ待ち、空かなければ断る（遅い読み手が塞いでいる）。
+	// 待っているあいだは中身を持たないので、メモリに置く量の上限は変わらない。
+	if !s.waitAttachGet(r.Context()) {
 		w.Header().Set("Retry-After", "1")
 		respond.Error(w, http.StatusServiceUnavailable, errAttachmentBusy)
 		return
 	}
+	defer func() { <-s.attachGets }()
 
 	data, err := s.files.Get(r.Context(), a.Ref, s.cfg.Attachments.MaxFileBytes)
 	switch {
@@ -416,6 +519,18 @@ func (s *Server) handleGetAttachment(w http.ResponseWriter, r *http.Request, num
 		oplog.Str("number", number),
 		oplog.Int("bytes", len(data)),
 	)
+}
+
+// waitAttachGet は、返す数に空きができるのを attachGetWait まで待つ。空けば true（呼ぶ側が空きを戻す）。
+func (s *Server) waitAttachGet(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, s.attachGetWait)
+	defer cancel()
+	select {
+	case s.attachGets <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // handleRemoveAttachment は実体を消す。**行は残す**（設計文書 §6）。
@@ -550,7 +665,10 @@ func servedFilename(name, contentType string) string {
 // blobName は置き場に付ける名前。
 //
 // 案件の番号と内容のハッシュを先頭に置く。置き場を人が見たときに、
-// どの案件のものかが分かり、同じ名前のファイルが衝突しない。
+// どの案件のものかが分かる。
+//
+// **続けて、添付ごとの乱数を入れる。**番号と中身と名前だけで決めると、同じファイルを
+// 2 回付けたときに実体が 1 つに重なり、片方を消しただけでもう片方も開けなくなる。
 func blobName(number, digest, filename string) string {
 	stem := strings.Map(func(r rune) rune {
 		switch {
@@ -562,9 +680,12 @@ func blobName(number, digest, filename string) string {
 			return '_'
 		}
 	}, filename)
-	name := number + "-" + digest[:16] + "-" + stem
-	if n := utf8.RuneCountInString(name); n > blobNameRunes {
-		name = string([]rune(name)[:blobNameRunes])
+	var unique [8]byte
+	_, _ = rand.Read(unique[:]) // crypto/rand は失敗を返さない（読めなければ止まる）
+	name := number + "-" + digest[:16] + "-" + hex.EncodeToString(unique[:]) + "-" + stem
+	for len(name) > blobNameBytes {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
 	}
 	return name
 }

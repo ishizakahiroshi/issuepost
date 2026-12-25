@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -73,28 +74,31 @@ func Run(args []string, sys IO) int {
 		fmt.Fprint(sys.Err, usage)
 		return exitUsage
 	}
+	if args[0] == "help" || slices.Contains(args, "-h") || slices.Contains(args, "--help") {
+		fmt.Fprint(sys.Out, usage)
+		return exitOK
+	}
+	// 引数を先に見る。環境変数を先に見ると、打ち間違いが「環境変数を設定してください」に化ける。
+	var do func(*client) int
+	switch args[0] {
+	case "show":
+		if len(args) == 2 {
+			do = func(c *client) int { return c.show(args[1]) }
+		}
+	case "set":
+		if rest, as, ok := takeAs(args[1:]); ok && len(rest) == 2 && as != "" {
+			do = func(c *client) int { return c.set(rest[0], rest[1], as) }
+		}
+	}
+	if do == nil {
+		fmt.Fprint(sys.Err, usage)
+		return exitUsage
+	}
 	c, code := newClient(sys)
 	if c == nil {
 		return code
 	}
-	switch args[0] {
-	case "show":
-		if len(args) != 2 {
-			fmt.Fprint(sys.Err, usage)
-			return exitUsage
-		}
-		return c.show(args[1])
-	case "set":
-		rest, as, ok := takeAs(args[1:])
-		if !ok || len(rest) != 2 || as == "" {
-			fmt.Fprint(sys.Err, usage)
-			return exitUsage
-		}
-		return c.set(rest[0], rest[1], as)
-	default:
-		fmt.Fprint(sys.Err, usage)
-		return exitUsage
-	}
+	return do(c)
 }
 
 // takeAs は --as <ref> と --as=<ref> を取り出し、残りを返す。位置は問わない。
@@ -234,7 +238,8 @@ type caseView struct {
 		AuthorRef string `json:"author_ref"`
 		RepliedAt string `json:"replied_at"`
 	} `json:"replies"`
-	NotifyFailed int `json:"notify_failed"`
+	NotifyFailed   int    `json:"notify_failed"`
+	ApprovalReason string `json:"approval_reason"`
 }
 
 func (c *client) show(number string) int {
@@ -275,6 +280,9 @@ func renderCase(v caseView) (string, error) {
 	var userText strings.Builder
 	userText.WriteString("件名: " + v.Title + "\n")
 	userText.WriteString("本文:\n" + v.Body + "\n")
+	if v.ApprovalReason != "" {
+		userText.WriteString("承認の理由:\n" + v.ApprovalReason + "\n")
+	}
 	for i, r := range v.Replies {
 		fmt.Fprintf(&userText, "返事 %d（%s・%s）:\n%s\n", i+1, oneLine(r.AuthorRef), oneLine(r.RepliedAt), r.Body)
 	}

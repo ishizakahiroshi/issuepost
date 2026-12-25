@@ -14,6 +14,7 @@
  *   --issuepost-danger        失敗の色
  *   --issuepost-ok            成功の色
  *   --issuepost-drop          画像を持ってきている間の枠の色（既定は主な色）
+ *   --issuepost-mine-bg       自分が報告した行の背景（既定は窓の背景に黄色を少し混ぜた色）
  *   --issuepost-badge-bg      未読の数の背景
  *   --issuepost-badge-text    未読の数の文字
  *   --issuepost-radius        角の丸み
@@ -32,11 +33,19 @@
   --ip-danger: var(--issuepost-danger, #b42318);
   --ip-ok: var(--issuepost-ok, #1a7f37);
   --ip-drop: var(--issuepost-drop, var(--issuepost-accent, #1f5fbf));
+  --ip-mine-bg: var(--issuepost-mine-bg, var(--ip-bg));
   --ip-badge-bg: var(--issuepost-badge-bg, #d1242f);
   --ip-badge-text: var(--issuepost-badge-text, #ffffff);
   --ip-radius: var(--issuepost-radius, 8px);
   --ip-font: var(--issuepost-font, system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif);
   --ip-z: var(--issuepost-z-index, 2147483000);
+}
+
+/* 窓の背景に混ぜるので、暗い色のアプリでは暗い黄色になり、文字が読める。混ぜられない古いブラウザでは色を付けない */
+@supports (background: color-mix(in srgb, red 10%, blue)) {
+  .issuepost {
+    --ip-mine-bg: var(--issuepost-mine-bg, color-mix(in srgb, #facc15 12%, var(--ip-bg)));
+  }
 }
 
 .issuepost,
@@ -145,6 +154,15 @@
   padding: 16px;
   overflow: auto;
   overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+/* 結果の知らせ。本文の下に置いて動かさない。知らせが無ければ高さは 0 */
+.issuepost .issuepost-dialog-notice {
+  flex: 0 0 auto;
+  max-height: 35vh;
+  padding: 0 16px;
+  overflow: auto;
   overflow-wrap: anywhere;
 }
 
@@ -394,11 +412,23 @@
   font-size: 14px;
 }
 
+.issuepost .issuepost-dialog-notice .issuepost-msg {
+  margin: 8px 0 12px;
+}
+
 .issuepost .issuepost-msg p + p {
   margin-top: 4px;
 }
 
 .issuepost .issuepost-msg .issuepost-btn {
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-msg .issuepost-inline .issuepost-btn {
+  margin-top: 0;
+}
+
+.issuepost .issuepost-msg .issuepost-inline {
   margin-top: 8px;
 }
 
@@ -433,8 +463,8 @@
   color: var(--ip-text);
 }
 
-/* 書きかけを戻したことの知らせ（窓の一番上） */
-.issuepost .issuepost-draft-note,
+/* 書きかけについての知らせ（窓の一番上） */
+.issuepost .issuepost-top-note .issuepost-msg,
 .issuepost .issuepost-intake-note {
   margin: 0 0 12px;
 }
@@ -584,6 +614,35 @@
   object-fit: cover;
 }
 
+/* 送れなかった画像。絵・名前・理由を 1 行ずつ */
+.issuepost .issuepost-failed-images {
+  margin: 12px 0;
+}
+
+.issuepost .issuepost-failed-images li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.issuepost .issuepost-failed-images li + li {
+  margin-top: 8px;
+}
+
+.issuepost .issuepost-failed-images .issuepost-thumb {
+  flex: 0 0 auto;
+}
+
+.issuepost .issuepost-failed-image {
+  min-width: 0;
+  font-size: 14px;
+}
+
+.issuepost .issuepost-failed-image .issuepost-note {
+  display: block;
+  margin-top: 0;
+}
+
 .issuepost .issuepost-thumb-remove {
   position: absolute;
   top: 2px;
@@ -712,7 +771,7 @@
 
 /* 自分が報告した行 */
 .issuepost .issuepost-case-mine td {
-  background: #fefce8;
+  background: var(--ip-mine-bg);
 }
 
 /* 開けない行（押せない） */
@@ -870,6 +929,15 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--ip-badge-bg);
+}
+
+/* 表に出ていない未読。番号のボタンを並べる */
+.issuepost .issuepost-outside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0 0 12px;
 }
 
 .issuepost .issuepost-empty {
@@ -1035,6 +1103,10 @@
     padding: 12px;
   }
 
+  .issuepost .issuepost-dialog-notice {
+    padding: 0 12px;
+  }
+
   .issuepost .issuepost-dialog-foot .issuepost-btn {
     flex: 1 1 0;
   }
@@ -1046,6 +1118,89 @@
 
   .issuepost .issuepost-dl dd {
     margin-bottom: 6px;
+  }
+
+  /*
+   * 一覧は、件名を 1 行目に全幅で、番号・種別・担当・日付・状態を 2 行目に詰めて並べる。
+   * 7 列のままだと件名が 1 文字ずつ縦に折れる。順は見た目だけ変え、読み上げと Tab の順は表のまま。
+   */
+  .issuepost .issuepost-table,
+  .issuepost .issuepost-table tbody {
+    display: block;
+  }
+
+  .issuepost .issuepost-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+
+  .issuepost .issuepost-table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px 4px;
+    border-bottom: 1px solid var(--ip-border);
+  }
+
+  .issuepost .issuepost-table tbody tr:first-child {
+    border-top: 1px solid var(--ip-border);
+  }
+
+  .issuepost .issuepost-table tbody tr td {
+    display: block;
+    padding: 0;
+    border-bottom: 0;
+  }
+
+  .issuepost .issuepost-table tbody tr td.issuepost-col-title,
+  .issuepost .issuepost-table .issuepost-fold td,
+  .issuepost .issuepost-table .issuepost-empty-row td {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  .issuepost .issuepost-table td.issuepost-col-title {
+    order: -1;
+    font-size: 15px;
+  }
+
+  /* 上の欄の決まりのほうが強いので、700px で隠した 2 列をここでも隠す */
+  .issuepost .issuepost-table tbody tr td.issuepost-col-reporter,
+  .issuepost .issuepost-table tbody tr td.issuepost-col-notify {
+    display: none;
+  }
+
+  .issuepost .issuepost-table td[data-label]::before {
+    content: attr(data-label) ": ";
+  }
+
+  .issuepost .issuepost-table .issuepost-ago {
+    display: inline;
+    margin-left: 4px;
+  }
+
+  /* 欄のあいだにすき間があるので、色は欄ではなく行に付ける */
+  .issuepost .issuepost-table tbody tr td,
+  .issuepost .issuepost-table tbody tr:hover td {
+    background: none;
+  }
+
+  .issuepost .issuepost-table .issuepost-case-mine {
+    background: var(--ip-mine-bg);
+  }
+
+  .issuepost .issuepost-table .issuepost-case:hover,
+  .issuepost .issuepost-table tbody .issuepost-fold {
+    background: var(--ip-surface);
+  }
+
+  .issuepost .issuepost-table tbody .issuepost-fold {
+    padding: 0;
   }
 }
 

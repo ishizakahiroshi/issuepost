@@ -4,12 +4,14 @@
 // 番号を発行して保存し、番号を返す。**送れなかったら、送ったことにしない。**
 //
 // `issuepost case show|set ...` は、同じ受け口を運営側の合言葉で呼ぶコマンド（internal/cli）。
-// `issuepost cleanup` は、期限の来た添付の実体を消す定期実行の入口（internal/cleanup）。
+// `issuepost cleanup` は、期限の来た添付と、人が消したのに残った添付の実体を消す定期実行の入口（internal/cleanup）。
 package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -36,8 +38,10 @@ func main() {
 		os.Exit(runCleanup(os.Args[2:], os.Stdout, os.Stderr))
 	}
 
-	path := flag.String("config", "config.toml", "設定ファイル（TOML）のパス")
-	flag.Parse()
+	path, code, ok := serveArgs(os.Args[1:], os.Stderr)
+	if !ok {
+		os.Exit(code)
+	}
 
 	// 時刻を自分で出さない。常駐は systemd で、journald が 1 行ごとにホストの
 	// 現地時刻を前置する。ここで別に時刻を足すと 1 行に 2 つ並び、片方がずれたときに
@@ -46,9 +50,14 @@ func main() {
 	std := logger.Std()
 
 	var cfg api.Config
-	if err := config.Load(*path, &cfg); err != nil {
+	if err := config.Load(path, &cfg); err != nil {
 		// 設定が通らないまま起動しない。穴の空いた状態で動くより止まるほうがよい。
 		std.Fatalf("起動を中止する: %v", err)
+	}
+
+	for _, src := range cfg.SourcesClosedToRelay() {
+		// 起動は続ける。中継の口を通さない呼び方（合言葉で直接読む・issuepost case）では開ける。
+		std.Printf("source %q の案件は、中継の口（relay）から詳細・返事・添付を開けない。中継を使うなら、source は英数字と _ - . だけにする", src)
 	}
 
 	st, err := store.Open(cfg.Database)
@@ -61,9 +70,17 @@ func main() {
 	// 受け口だけ開いていると、呼ぶ側から見て「動いているのに毎回失敗する」になる。
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	err = st.Ping(ctx)
+	var missing []string
+	if err == nil {
+		missing, _ = st.MissingSchema(ctx) // 引けなくても起動は止めない（知らせるだけの確認）
+	}
 	cancel()
 	if err != nil {
 		std.Fatalf("起動を中止する: %v", err)
+	}
+	for _, file := range missing {
+		// 起動は続ける。足りない列に触らない口は動く。
+		std.Printf("データベースに %s が流されていない。流すまで、書き込みの一部が ledger_unavailable になる", file)
 	}
 
 	// 添付の置き場。設定に無ければ nil のままで、添付の口だけが動かない。
@@ -129,6 +146,40 @@ func main() {
 		std.Fatalf("起動できない: %v", err)
 	}
 	<-idle
+}
+
+const usage = `使い方:
+  issuepost [-config <path>]                      台帳のサーバーを起動する
+  issuepost cleanup [-config <path>] [-dry-run]   期限の来た添付と、人が消したのに残った添付の実体を消す（定期実行から呼ぶ）
+  issuepost case show <番号>                      案件を読む
+  issuepost case set <番号> <状態> --as <ref>     案件の状態を変える（返事は標準入力）
+
+サーバーの指定:
+`
+
+// serveArgs はサーバーを起動するときの引数を読む。run が false なら、code で終わる。
+//
+// **余った引数があれば起動しない。**サブコマンドの打ち間違いを、起動として扱わないため。
+func serveArgs(args []string, stderr io.Writer) (path string, code int, run bool) {
+	fs := flag.NewFlagSet("issuepost", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() {
+		fmt.Fprint(stderr, usage)
+		fs.PrintDefaults()
+	}
+	fs.StringVar(&path, "config", "config.toml", "設定ファイル（TOML）のパス")
+	switch err := fs.Parse(args); {
+	case errors.Is(err, flag.ErrHelp):
+		return "", 0, false
+	case err != nil:
+		return "", 2, false
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "知らないコマンド: %q\n\n", fs.Arg(0))
+		fs.Usage()
+		return "", 2, false
+	}
+	return path, 0, true
 }
 
 // pipedStdin は、標準入力が端末でなければ（パイプやファイルなら）それを返す。

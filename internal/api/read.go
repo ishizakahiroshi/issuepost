@@ -247,6 +247,10 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 	}
 	d := toDetail(c, extras)
 	d.Notify = notified[c.ID]
+	if caller.seesNotify() {
+		// 運営側の部屋へ送れなかったことは、運営側にだけ見せる。
+		d.NotifyFailed += extras.RoomFailed
+	}
 	// 承認待ちのあいだだけ、承認できる人へのお願いが届いたかを運営側に見せる（終わった案件では見せない）。
 	if caller.seesNotify() && c.ApprovalState == s.cfg.Approvals.Initial && !s.cfg.Statuses.IsTerminal(c.Status) {
 		st, err := s.ledger.ApprovalNotifyState(r.Context(), c.ID)
@@ -262,6 +266,18 @@ func (s *Server) handleGetCase(w http.ResponseWriter, r *http.Request, number st
 	if caller.involvedOnly() && !caller.isReporter(c) {
 		// 「同じです」を押した人にも、報告した人の識別子は見せない。
 		d.ReporterRef = ""
+	}
+	// 案件と理由は別々に引くので、間に承認が変わっていたら付けない（いまの承認に、別の判断の理由が付く）。
+	if extras.Approval.Note != "" && extras.Approval.State == c.ApprovalState {
+		ok, err := s.canSeeApprovalReason(r.Context(), caller, c)
+		if err != nil {
+			s.logger.Print(oplog.Str("app", caller.app.Name), oplog.Str("error", errLedgerUnavailable))
+			respond.Error(w, http.StatusServiceUnavailable, errLedgerUnavailable)
+			return
+		}
+		if ok {
+			d.ApprovalReason = extras.Approval.Note
+		}
 	}
 	if !caller.canSeeAttachments(c) {
 		// 添付は、報告した本人と operate の役割の人だけに見せる。ほかの人には欄ごと出さない
@@ -280,6 +296,27 @@ func (c *caller) canSeeAttachments(kase store.Case) bool {
 		return true
 	}
 	return c.id.has(RoleOperate) || c.isReporter(kase)
+}
+
+// canSeeApprovalReason は、この呼び出しに承認の理由を見せてよいかを返す。
+//
+// 見せるのは、理由を知らせで受け取る人（報告した本人と「同じです」を押した人）と、運営・承認をする人だけ。
+// approve は自分の顧客についての役割なので、読めるだけの別の顧客の案件では見せない。
+func (s *Server) canSeeApprovalReason(ctx context.Context, c *caller, kase store.Case) (bool, error) {
+	if !c.id.present || c.id.has(RoleOperate) {
+		return true, nil
+	}
+	if kase.TenantRef != c.id.tenant {
+		return false, nil
+	}
+	if c.id.has(RoleApprove) || c.isReporter(kase) {
+		return true, nil
+	}
+	m, err := s.ledger.InvolvedCases(ctx, c.id.person, []uint64{kase.ID})
+	if err != nil {
+		return false, err
+	}
+	return m[kase.ID], nil
 }
 
 // isReporter は、見ている人がその案件を報告した本人かを返す。
@@ -370,11 +407,14 @@ type caseDetail struct {
 	// 見てよい人に添付が無ければ [] を返す（「添付はありません」と出せるように）。
 	Attachments *[]attachmentView `json:"attachments,omitempty"`
 	// NotifyFailed は、知らせを送れなかったまま、まだ届いていない数（受入条件 24）。
-	// 数え方は store の notifyFailedSQL のとおり。
+	// 数え方は store の notifyFailedSQL のとおり。運営側には、部屋へ送れなかった数も足す。
 	NotifyFailed int `json:"notify_failed"`
 	// ApprovalNotify は、承認できる人へのお願いの結果。承認待ちのあいだ、運営側にだけ付ける。
 	// 一度もお願いしていなければ付けない。
 	ApprovalNotify *deliveryView `json:"approval_notify,omitempty"`
+	// ApprovalReason は、いまの承認を選んだ人が書いた理由。見せてよい人にだけ付ける
+	// （[Server.canSeeApprovalReason]）。誰が書いたかは返さない。
+	ApprovalReason string `json:"approval_reason,omitempty"`
 }
 
 type replyView struct {

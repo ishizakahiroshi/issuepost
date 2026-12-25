@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -339,4 +340,76 @@ func TestApprovalRequestResultAndResend(t *testing.T) {
 	if see("operate") {
 		t.Error("終わった案件にお願いの結果を出している")
 	}
+}
+
+// 承認を変えるときは、変更後が保留かどうかを台帳へ渡す（保留から外れたら、台帳が解除期限を空にする）。
+func TestPatchTellsWhetherHold(t *testing.T) {
+	h := newHarness(t)
+	h.ledger.itemFound = true
+	for value, want := range map[string]bool{"approved": false, "on_hold": true} {
+		h.patch(`{"approval_state":"` + value + `"}`)
+		if got := h.ledger.lastChanges.Hold; got == nil || *got != want {
+			t.Errorf("%s: 保留かどうかが渡っていない: %v", value, got)
+		}
+	}
+	h.patch(`{"status":"done"}`)
+	if h.ledger.lastChanges.Hold != nil {
+		t.Error("承認に触らないのに、保留かどうかを渡している")
+	}
+}
+
+// 画面に出ていた値（expected）は台帳へ渡り、食い違えば 409 で断って、知らせもお願いも送らない。
+func TestPatchExpected(t *testing.T) {
+	h, n := triageHarness(t)
+	patch := func(roles, body string) *httptest.ResponseRecorder {
+		return h.as(http.MethodPatch, "/v1/cases/app_one-41", keyAppOne, body,
+			HeaderPerson, person, HeaderRoles, roles, HeaderApprovers, approvers)
+	}
+	const all = "operate,approve,assign"
+
+	// 区分なしは空文字、担当なしは null。設定から外した種別（note）や、一覧に無い状態でも断らない。
+	w := patch(all, `{"kind":"bug","expected":{"kind":"note","category":"","status":"old","approval_state":"pending","assignee_ref":null}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("通らない: %d %s", w.Code, w.Body.String())
+	}
+	e := h.ledger.lastChanges.Expected
+	if e == nil || *e.Kind != "note" || *e.Category != "" || *e.Status != "old" || *e.ApprovalState != "pending" || e.Assignee == nil || *e.Assignee != "" {
+		t.Fatalf("台帳へ渡っていない: %+v", e)
+	}
+	patch(all, `{"status":"done","expected":{"status":"new"}}`)
+	if e := h.ledger.lastChanges.Expected; e == nil || e.Kind != nil || e.Category != nil || e.ApprovalState != nil || e.Assignee != nil {
+		t.Errorf("書いていない欄まで比べる: %+v", e)
+	}
+	patch(all, `{"status":"done"}`)
+	if e := h.ledger.lastChanges.Expected; e != nil {
+		t.Errorf("書いていないのに比べる: %+v", e)
+	}
+
+	for _, bad := range []string{
+		`{"expected":{"status":"new"}}`, // 変えるものが無い
+		`{"resend":true,"expected":{"status":"new"}}`,
+		`{"resend_approval":true,"expected":{}}`,
+		`{"status":"done","expected":{"actor_ref":"u-1"}}`,
+		`{"status":"done","expected":{"status":null}}`,
+		`{"status":"done","expected":{"status":""}}`,
+		`{"status":"done","expected":{"status":1}}`,
+		`{"status":"done","expected":{"category":null}}`,
+		`{"status":"done","expected":{"assignee_ref":""}}`,
+		`{"status":"done","expected":{"kind":"` + strings.Repeat("x", 65) + `"}}`,
+		`{"status":"done","expected":{"kind":"a\u200bb"}}`,
+	} {
+		if got := patch(all, bad); got.Code != http.StatusBadRequest {
+			t.Errorf("%s が %d", bad, got.Code)
+		}
+	}
+
+	before := len(n.snapshot())
+	h.ledger.err = store.ErrCaseChanged
+	h.ledger.events = []store.AppliedEvent{{ID: 9, Type: store.EventApproval, From: "rejected", To: "pending"}}
+	wantError(t, patch(all, `{"approval_state":"approved","expected":{"approval_state":"pending"}}`), http.StatusConflict, errCaseChanged)
+	if got := len(n.snapshot()); got != before {
+		t.Errorf("断ったのに知らせた: %d 件", got-before)
+	}
+	// 役割が無い人には、食い違いより先に権限で断る（案件の値が変わったことを伝えない）。
+	wantError(t, patch("operate", `{"approval_state":"approved","expected":{"approval_state":"pending"}}`), http.StatusForbidden, errRoleRequired)
 }

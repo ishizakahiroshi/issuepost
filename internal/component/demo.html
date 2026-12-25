@@ -88,7 +88,10 @@
       attachments: [{ id: '1', filename: 'screen-before-save.png', mime: 'image/png', size_bytes: 248311 }] },
     { number: 'app_one-11', kind: 'note', status: 'wont_do', approval_state: 'not_required', title: '色を少し明るくしたい',
       body: '見出しの色がやや暗い。', reporter_ref: 'u-4004', assignee_ref: '',
-      place: { screen_id: 'settings', environment: 'staging', version: '1.3.9' }, created_at: ago(200), people: [], replies: [], attachments: [] }
+      place: { screen_id: 'settings', environment: 'staging', version: '1.3.9' }, created_at: ago(200), people: [], replies: [], attachments: [] },
+    { number: 'app_one-10', kind: 'request', status: 'new', approval_state: 'rejected', approval_reason: '同じことが設定の画面でできます。\n「一覧の並び」を <名前順> にしてください。', title: '一覧の並びを覚えておいてほしい',
+      body: '開くたびに登録順へ戻る。', reporter_ref: 'u-1001', assignee_ref: '',
+      place: { screen_id: 'monthly-sheet', environment: 'staging', version: '1.3.9' }, created_at: ago(220), people: [], replies: [], attachments: [] }
   ];
   var unread = { 'app_one-15': true, 'app_one-12': true };
   var notify = { enabled: true, endpoint: null, relay: { last_result: 'no_route', at: ago(5) } };
@@ -115,6 +118,8 @@
       out.replies = c.replies;
       out.attachments = c.attachments;
       out.notify_failed = c.notify_failed || 0;
+      // 見せるのは運営・承認をする人と、報告した人・「同じです」を押した人だけ
+      if (c.approval_reason && (hasRole('operate') || hasRole('approve') || c.reporter_ref === ME.person || c.people.indexOf(ME.person) >= 0)) out.approval_reason = c.approval_reason;
     }
     return out;
   }
@@ -129,6 +134,14 @@
   }
   function unknownKeys(obj, allowed) {
     return Object.keys(obj || {}).filter(function (k) { return allowed.indexOf(k) < 0; });
+  }
+  // 台帳と同じ比べ方。入れようとしている値がいまの値と同じ欄は、食い違いにしない（二度押しを断らない）
+  function caseChanged(c, data) {
+    var now = { kind: c.kind, category: c.category || '', status: c.status, approval_state: c.approval_state, assignee_ref: c.assignee_ref || null };
+    return Object.keys(data.expected || {}).some(function (k) {
+      if (k === 'approval_state' && data.approval_state === undefined && (data.kind === undefined || data.kind === now.kind)) return false;
+      return data.expected[k] !== now[k] && (data[k] === undefined || data[k] !== now[k]);
+    });
   }
   function hasRole(r) { return demo.roles.indexOf(r) >= 0; }
   function unreadView() {
@@ -236,8 +249,10 @@
 
     if (sub === '' && method === 'GET') return json(200, item(target, true));
     if (sub === '' && method === 'PATCH') {
-      if (unknownKeys(data, ['status', 'approval_state', 'promised_due', 'hold_until', 'actor_ref', 'note', 'assignee_ref', 'reply', 'resend']).length) return fail(400, 'invalid_request');
+      if (unknownKeys(data, ['status', 'approval_state', 'promised_due', 'hold_until', 'actor_ref', 'note', 'assignee_ref', 'reply', 'resend', 'expected']).length) return fail(400, 'invalid_request');
+      if (unknownKeys(data.expected, ['kind', 'category', 'status', 'approval_state', 'assignee_ref']).length) return fail(400, 'invalid_request');
       if (data.resend === true) {
+        if (data.expected) return fail(400, 'invalid_request');
         if (!hasRole('operate')) return fail(403, 'missing_role');
         if (!target.notify) return fail(409, 'nothing_to_resend');
         target.notify = { state: 'sent', at: new Date().toISOString() };
@@ -247,8 +262,12 @@
       if ((data.status !== undefined || data.reply !== undefined) && !hasRole('operate')) return fail(403, 'missing_role');
       if (data.approval_state !== undefined && !hasRole('approve')) return fail(403, 'missing_role');
       if (data.assignee_ref !== undefined && !hasRole('assign')) return fail(403, 'missing_role');
+      if (caseChanged(target, data)) return fail(409, 'case_changed');
       if (data.status !== undefined) target.status = data.status;
-      if (data.approval_state !== undefined) target.approval_state = data.approval_state;
+      if (data.approval_state !== undefined && data.approval_state !== target.approval_state) {
+        target.approval_state = data.approval_state;
+        target.approval_reason = data.note || '';
+      }
       if (data.assignee_ref !== undefined) target.assignee_ref = data.assignee_ref || '';
       if (data.reply !== undefined) {
         replySeq += 1;
@@ -327,6 +346,13 @@
     });
   };
 
+  demo.otherChange = function () {
+    var c = find('app_one-13');
+    c.status = c.status === 'in_progress' ? 'investigated' : 'in_progress';
+    c.approval_state = c.approval_state === 'approved' ? 'on_hold' : 'approved';
+    c.approval_reason = 'ほかの人が先に決めました。';
+    c.assignee_ref = c.assignee_ref === 'u-3001' ? 'u-2002' : 'u-3001';
+  };
   demo.otherReply = function () {
     var c = find('app_one-14');
     replySeq += 1;
@@ -362,6 +388,7 @@
     <label><input type="checkbox" id="demo-images-fail"> 画像だけ失敗させる</label>
     <br>
     <button type="button" id="demo-other-reply">ほかの人が返事をした、にする（未読が増える）</button>
+    <button type="button" id="demo-other-change">ほかの人が先に変えた、にする（10 秒後に変わる。そのあいだに app_one-13 の詳細を開いておく）</button>
     <label>主な色
       <select id="demo-accent">
         <option value="">既定</option>
@@ -414,6 +441,7 @@ document.addEventListener('DOMContentLoaded', function () {
   document.getElementById('demo-down').addEventListener('change', function (e) { demo.ledgerDown = e.target.checked; });
   document.getElementById('demo-images-fail').addEventListener('change', function (e) { demo.imagesFail = e.target.checked; });
   document.getElementById('demo-other-reply').addEventListener('click', function () { demo.otherReply(); });
+  document.getElementById('demo-other-change').addEventListener('click', function () { setTimeout(demo.otherChange, 10000); });
   document.getElementById('demo-accent').addEventListener('change', function (e) {
     if (e.target.value) document.documentElement.style.setProperty('--issuepost-accent', e.target.value);
     else document.documentElement.style.removeProperty('--issuepost-accent');

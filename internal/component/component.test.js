@@ -75,6 +75,17 @@ test('attachmentPath は数字の id だけを道にし、番号は符号にす�
   assert.equal(c.attachmentPath(null, '1'), '');
 });
 
+test('caseNumberFrom は中継の口が通す形の番号だけを受ける', () => {
+  assert.equal(c.caseNumberFrom({ number: 'app_one-12' }), 'app_one-12');
+  assert.equal(c.caseNumberFrom({ number: 'a.b-1' }), 'a.b-1');
+  assert.equal(c.caseNumberFrom({ number: 'a'.repeat(110) }), 'a'.repeat(110));
+  for (const bad of ['', '.', '..', '../1', 'a/b', 'a b', 'a%2Fb', '#app_one-12', 'app_one-12\n', 'a'.repeat(111), 12, null, ['app_one-12']]) {
+    assert.equal(c.caseNumberFrom({ number: bad }), '', String(bad));
+  }
+  // 引数なしと、クリックの処理にそのまま渡されたとき（イベント）は一覧だけ
+  for (const none of [undefined, null, {}, { type: 'click', target: {} }, 'app_one-12']) assert.equal(c.caseNumberFrom(none), '');
+});
+
 test('requestHeaders は身元の見出しを付けない', () => {
   for (const kind of ['json', 'multipart', 'none']) {
     const headers = c.requestHeaders(kind);
@@ -438,6 +449,17 @@ test('担当で絞る: 全部・自分・まだ誰も・その人', () => {
   assert.deepEqual(pick('r:p-2', 'p-1'), ['a-1', 'a-5']);
 });
 
+test('assigneeNeedsCheck は、名前の口が「引けない」と答えたときだけ確かめてもらう', () => {
+  const names = { 'u-3001': '見本 三郎', 'u-3999': '', 'u-1001': '' };
+  assert.equal(c.assigneeNeedsCheck('u-3001', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('u-3999', 'u-1001', names), true);
+  // 口が無い・失敗したときは鍵が付かない。確かめようが無いので止めない
+  assert.equal(c.assigneeNeedsCheck('u-4000', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('u-4000', 'u-1001', {}), false);
+  assert.equal(c.assigneeNeedsCheck('u-1001', 'u-1001', names), false);
+  assert.equal(c.assigneeNeedsCheck('toString', 'u-1001', names), false);
+});
+
 test('人の欄は 自分 → 名前 → 識別子 の順で出し、空なら決めた文字', () => {
   const names = { 'u-2002': '見本 二郎', 'u-3003': '' };
   assert.equal(c.personLabel('u-1001', names, 'u-1001', t, '—'), t.me);
@@ -497,6 +519,62 @@ test('draftKey は画面 ID ごとに書きかけを分ける', () => {
   assert.notEqual(c.draftKey(''), c.draftKey('monthly-sheet'));
 });
 
+test('viewerKey は人と顧客の組で見分け、人が分からなければ空', () => {
+  const key = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  assert.equal(key, c.viewerKey({ person: 'u-1001', tenant: 'tenant_a', roles: ['operate'] }));
+  assert.notEqual(key, c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' }));
+  // 同じ識別子でも、顧客が違えば別の人かもしれない
+  assert.notEqual(key, c.viewerKey({ person: 'u-1001', tenant: 'tenant_b' }));
+  assert.notEqual(key, c.viewerKey({ person: 'u-1001' }));
+  assert.notEqual(c.viewerKey({ person: 'a', tenant: 'b,c' }), c.viewerKey({ person: 'a,b', tenant: 'c' }));
+  for (const none of [null, undefined, {}, { person: '' }, { person: 1 }, { tenant: 'tenant_a' }]) assert.equal(c.viewerKey(none), '');
+});
+
+test('書きかけは書いた本人にだけ戻し、別の人の分もだれのか分からない分も捨てない', () => {
+  const a = { owner: 'A', title: 'a' };
+  const b = { owner: 'B', title: 'b' };
+  const x = { owner: '', title: 'x' };
+  let list = c.putDraft(undefined, a);
+  assert.deepEqual(c.pickDraft(list, 'A'), { own: a, doubtful: null });
+  // 別の人には出さない。元の人が戻れば出る
+  assert.deepEqual(c.pickDraft(list, 'B'), { own: null, doubtful: null });
+  list = c.putDraft(list, b);
+  assert.deepEqual(c.pickDraft(list, 'A').own, a);
+  assert.deepEqual(c.pickDraft(list, 'B').own, b);
+  // 同じ人の分は新しいほうから出し、前の分も残す
+  const a2 = { owner: 'A', title: 'a2' };
+  list = c.putDraft(list, a2);
+  assert.equal(list.length, 3);
+  assert.equal(c.pickDraft(list, 'A').own, a2);
+  // だれのか分からない分は、置きかえも、本人の分としても扱わない
+  list = c.putDraft(c.putDraft(list, x), { owner: '', title: 'y' });
+  assert.equal(list.length, 5);
+  assert.deepEqual(c.pickDraft([x], 'A'), { own: null, doubtful: x });
+  assert.deepEqual(c.pickDraft([x, a], ''), { own: null, doubtful: x });
+  assert.deepEqual(c.pickDraft([], 'A'), { own: null, doubtful: null });
+});
+
+test('残したまま新しく書いた分の持ち主があとで分かっても、同じ人の前の分を消さない', () => {
+  const old = { owner: 'A', title: '前の長い文', files: [file('image/png', 5)] };
+  const other = { owner: 'B', title: 'ほかの人の文' };
+  const fresh = { owner: '', title: '新しい文' };
+  const list = c.putDraft(c.putDraft(c.putDraft([], old), other), fresh);
+  // 人が分からないままなら、持ち主を決めない
+  c.settleDraft(list, fresh, '');
+  assert.equal(fresh.owner, '');
+  c.settleDraft(list, fresh, 'A');
+  assert.deepEqual(list, [old, other, fresh]);
+  // 新しい分から戻し、取り出したあとに前の分が画像ごと出る。ほかの人の分には触らない
+  assert.equal(c.pickDraft(list, 'A').own, fresh);
+  assert.equal(c.pickDraft(list.filter((x) => x !== fresh), 'A').own, old);
+  assert.equal(old.files.length, 1);
+  assert.equal(c.pickDraft(list, 'B').own, other);
+  // もう取り出した分の持ち主は決めない
+  const taken = { owner: '', title: '戻した分' };
+  c.settleDraft(list, taken, 'A');
+  assert.equal(taken.owner, '');
+});
+
 test('isDraftEmpty は書いた文・機能・画像のどれも無いときだけ空', () => {
   assert.equal(c.isDraftEmpty(null), true);
   assert.equal(c.isDraftEmpty({ kind: 'bug', title: '', body: '  ', feature: '', files: [] }), true);
@@ -516,12 +594,48 @@ test('draftActionOnClose は受け付けられたときと「やめる」だけ�
   assert.equal(c.draftActionOnClose('', false), 'keep');
 });
 
+test('前の書きかけを確かめているあいだは、どう閉じても触らず、画像も受けない', () => {
+  for (const reason of ['cancel', 'escape', '', undefined]) assert.equal(c.draftActionOnClose(reason, false, true), 'leave');
+  assert.equal(c.draftActionOnClose('cancel', false, false), 'discard');
+  assert.equal(c.imagesLocked({ busy: false, sent: false, checking: false }), false);
+  assert.equal(c.imagesLocked({ busy: false, sent: false, checking: true }), true);
+  assert.equal(c.imagesLocked({ busy: true, sent: false, checking: false }), true);
+  assert.equal(c.imagesLocked({ busy: false, sent: true, checking: false }), true);
+});
+
 test('restorableChoice は今の選択肢にある値だけを戻す', () => {
   assert.equal(c.restorableChoice('request', ['bug', 'request']), 'request');
   assert.equal(c.restorableChoice('gone', ['bug', 'request']), '');
   assert.equal(c.restorableChoice('', ['bug']), '');
   assert.equal(c.restorableChoice(undefined, ['bug']), '');
   assert.equal(c.restorableChoice('bug', null), '');
+});
+
+test('choiceGone は、前に選んだ値が一覧から無くなったときだけ', () => {
+  assert.equal(c.choiceGone('request', ['bug', 'question']), true);
+  assert.equal(c.choiceGone('bug', ['bug', 'question']), false);
+  // 選んでいなかったものは、選び直させない
+  for (const none of ['', undefined, null]) assert.equal(c.choiceGone(none, ['bug']), false);
+});
+
+test('hasReplyDraft は、いま見ている人の分だけを数える', () => {
+  const a = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  const b = c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' });
+  const keys = new Map([[JSON.stringify([a, 'app_one-1']), '書きかけ']]).keys();
+  assert.equal(c.hasReplyDraft(keys, b), false);
+  assert.equal(c.hasReplyDraft([JSON.stringify([a, 'app_one-1'])], a), true);
+  assert.equal(c.hasReplyDraft([JSON.stringify(['', 'app_one-1'])], ''), false);
+  assert.equal(c.hasReplyDraft([], a), false);
+});
+
+test('失敗の文は、書きかけの消える操作（画面の開き直し）を勧めない', () => {
+  const walk = (obj, path) => Object.keys(obj).forEach((key) => {
+    if (typeof obj[key] === 'object') walk(obj[key], path + key + '.');
+    else assert.ok(!obj[key].includes('画面を開き直'), path + key + ': ' + obj[key]);
+  });
+  walk(t, '');
+  for (const code of ['unknown_kind', 'unknown_category', 'unknown_status', 'unknown_approval_state']) assert.ok(t.errors[code].includes('×'), code);
+  for (const code of ['redirected', 'status401']) assert.ok(t.errors[code].includes('別のタブでログイン'), code);
 });
 
 test('notifyFailedText は notify_failed が 1 以上のときだけ 1 行を返す', () => {
@@ -659,4 +773,180 @@ test('承認のお願いの結果は、台帳が返したときだけ言葉に�
   assert.equal(c.askStateText(null, t), '');
   assert.deepEqual(c.buildPatchBody({ resend_approval: true }), { resend_approval: true });
   assert.deepEqual(c.buildPatchBody({ resend_approval: 'true' }), {});
+});
+
+test('変える欄について、画面に出ていた値を expected で送る', () => {
+  const kase = { number: 'app_one-1', kind: 'unsorted', status: 'new', approval_state: 'not_required', assignee_ref: null, reporter_ref: 'u-1001' };
+  const body = (item, ch) => c.buildPatchBody(Object.assign({}, ch, { expected: c.expectedFor(item, ch) }));
+  assert.deepEqual(body(kase, { status: 'done', reply: '直りました' }), { status: 'done', reply: '直りました', expected: { status: 'new' } });
+  // 種別は承認を連れて動かすので、承認も見る。区分の無い案件は空文字
+  assert.deepEqual(body(kase, { kind: 'bug', category: 'sales' }), { kind: 'bug', category: 'sales', expected: { kind: 'unsorted', approval_state: 'not_required', category: '' } });
+  assert.deepEqual(body(kase, { approval_state: 'approved', note: 'x' }).expected, { approval_state: 'not_required' });
+  // 担当なしは null（台帳が欄を返さないときも）
+  assert.deepEqual(body(kase, { assignee_ref: 'u-1' }).expected, { assignee_ref: null });
+  assert.deepEqual(body({ status: 'new' }, { assignee_ref: 'u-1' }).expected, { assignee_ref: null });
+  assert.deepEqual(body({ assignee_ref: 'u-2' }, { assignee_ref: null }), { assignee_ref: null, expected: { assignee_ref: 'u-2' } });
+  // 返事だけ・送り直しには付けない
+  assert.deepEqual(body(kase, { reply: '返事' }), { reply: '返事' });
+  assert.deepEqual(body(kase, { resend: true }), { resend: true });
+  // 決まった 5 欄だけ
+  assert.deepEqual(c.buildPatchBody({ status: 'done', expected: { status: 'new', actor_ref: 'u-1', reporter_ref: 'u-1', title: 'x' } }), { status: 'done', expected: { status: 'new' } });
+  assertNoPersonFields(c.buildPatchBody({ status: 'done', expected: kase }), 'expected');
+  assert.deepEqual(c.buildPatchBody({ status: 'done', expected: {} }), { status: 'done' });
+  assert.equal(c.errorMessage({ status: 409, code: 'case_changed' }, t), t.errors.case_changed);
+});
+
+test('承認の理由は、台帳が返した文字だけを出す', () => {
+  assert.equal(c.approvalReasonText({ approval_reason: ' 設定でできます。\n<b>名前順</b> ' }), '設定でできます。\n<b>名前順</b>');
+  for (const bad of [{}, null, undefined, { approval_reason: '' }, { approval_reason: '  ' }, { approval_reason: 1 }, { approval_reason: null }]) {
+    assert.equal(c.approvalReasonText(bad), '');
+  }
+  // 書く人に、報告した人からも見えることを伝える
+  assert.ok(t.approvalNote.includes('報告した人にも見えます'));
+});
+
+test('続きが残っているあいだは「ありません」と言い切らない', () => {
+  assert.equal(c.emptyListText('open', false, t), 'まだ終わっていない案件はありません。');
+  assert.equal(c.emptyListText('list', false, t), '案件はありません。');
+  assert.equal(c.emptyListText('mine', false, t), '読み込んだ中に、自分の報告はありません。');
+  for (const kind of ['open', 'list', 'mine']) {
+    const s = c.emptyListText(kind, true, t);
+    assert.ok(s.startsWith('読み込んだ中に') && s.includes(t.loadMore), kind + ': ' + s);
+  }
+});
+
+test('unreadOutside は、表に出していない未読を新しい番号から並べる', () => {
+  const rows = [{ number: 'app_one-15', assignee_ref: 'u-3001' }, { number: 'app_one-14' }, { number: 'app_one-9', assignee_ref: 'u-3001' }];
+  const unread = new Set(['app_one-2', 'app_one-15', 'app_one-14', 'app_one-10']);
+  assert.deepEqual(c.unreadOutside(unread, rows), ['app_one-10', 'app_one-2']);
+  // 担当で絞って隠れた未読も「出ていない未読」に入る（読み込んだ案件ではなく、表に出している案件と比べる）
+  const shown = rows.filter((x) => c.passAssignee(x, '@me', 'u-3001'));
+  assert.deepEqual(c.unreadOutside(unread, shown), ['app_one-14', 'app_one-10', 'app_one-2']);
+  assert.deepEqual(c.unreadOutside(unread, []), ['app_one-15', 'app_one-14', 'app_one-10', 'app_one-2']);
+  assert.deepEqual(c.unreadOutside(new Set(), rows), []);
+  assert.deepEqual(c.unreadOutside(null, null), []);
+});
+
+test('届いたかどうか分からない失敗を、送れなかったことと分ける', () => {
+  // 通信が途中で切れたとき（network）も、台帳には保存されていることがある
+  for (const code of ['network', 'timeout', 'bad_response', 'ledger_timeout', 'ledger_unreachable']) {
+    assert.equal(c.outcomeUnknown({ ok: false, status: 0, code: code }), true, code);
+  }
+  // 前段が返す、語の無い 502 と 504
+  for (const status of [502, 504]) assert.equal(c.outcomeUnknown({ ok: false, status: status, code: '' }), true, String(status));
+  for (const [status, code] of [[503, 'ledger_unavailable'], [503, ''], [500, ''], [400, 'invalid_request'], [409, 'case_changed'], [401, ''], [413, ''], [0, 'redirected'], [302, 'redirected']]) {
+    assert.equal(c.outcomeUnknown({ ok: false, status: status, code: code }), false, status + ' ' + code);
+  }
+  assert.equal(c.outcomeUnknown({ ok: true, code: '' }), false);
+  assert.equal(c.outcomeUnknown(null), false);
+});
+
+test('replyLanded は、本人の同じ文の返事が増えたときだけ「入っていた」とする', () => {
+  const r = (who, body) => ({ author_ref: who, body: body });
+  const before = { status: 'new', replies: [r('u-3001', '直しました'), r('u-1001', '確認します')] };
+  const after = (...added) => ({ status: 'done', replies: before.replies.concat(added) });
+  const sent = { status: 'done', reply: '直しました' };
+  assert.equal(c.replyLanded(before, after(r('u-3001', '直しました')), sent, 'u-3001'), true);
+  // 前からある同じ文・別の人の同じ文・違う文は数えない
+  assert.equal(c.replyLanded(before, after(), sent, 'u-3001'), false);
+  assert.equal(c.replyLanded(before, after(r('u-1001', '直しました')), sent, 'u-3001'), false);
+  assert.equal(c.replyLanded(before, after(r('u-3001', '直しました。')), sent, 'u-3001'), false);
+  // 状態だけを送ったとき
+  assert.equal(c.replyLanded(before, { status: 'done' }, { status: 'done' }, 'u-3001'), true);
+  assert.equal(c.replyLanded(before, { status: 'new' }, { status: 'done' }, 'u-3001'), false);
+  // だれが見ているか分からない・読み直せていないなら、入っていたと言わない
+  assert.equal(c.replyLanded(before, after(r('', '直しました')), sent, ''), false);
+  assert.equal(c.replyLanded(before, { status: 'done' }, { status: 'done' }, ''), false);
+  assert.equal(c.replyLanded(before, null, sent, 'u-3001'), false);
+});
+
+test('unsentStatus は、入っていなかった状態を、ほかの人が変えていないときだけ戻す', () => {
+  const before = { status: 'new' };
+  const sent = { status: 'done', reply: '直しました' };
+  assert.equal(c.unsentStatus(before, { status: 'new' }, sent), 'keep');
+  // ほかの人が別の状態にした・同じ状態にした
+  assert.equal(c.unsentStatus(before, { status: 'doing' }, sent), 'moved');
+  assert.equal(c.unsentStatus(before, { status: 'done' }, sent), '');
+  // 状態は送っていない・読み直せていない
+  assert.equal(c.unsentStatus(before, { status: 'doing' }, { reply: '直しました' }), '');
+  assert.equal(c.unsentStatus(before, null, sent), '');
+});
+
+test('detailKeepable は、同じ人の読み直しが一時的に失敗したときだけ前の詳細を残す', () => {
+  const a = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  const b = c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' });
+  for (const res of [{ status: 503 }, { status: 0, code: 'network' }, { status: 0, code: 'timeout' }, { ok: true, status: 200 }]) {
+    assert.equal(c.detailKeepable(a, a, res), true);
+    // 見ている人を読めていなかったあとで分かった
+    assert.equal(c.detailKeepable('', a, res), true);
+    // 前の人の詳細を、次の人に見せない
+    assert.equal(c.detailKeepable(a, b, res), false);
+    assert.equal(c.detailKeepable(a, '', res), false);
+  }
+  for (const status of [401, 403, 404]) assert.equal(c.detailKeepable(a, a, { status: status }), false);
+});
+
+test('repliedMessage は、今回の保存より後の結果だけで文を変える', () => {
+  const since = '2026-12-04T05:40:33Z';
+  const later = '2026-12-04T05:40:34Z';
+  const say = (state, at) => c.repliedMessage({ notify: { state: state, at: at } }, since, t);
+  assert.deepEqual(say('sent', later), { text: t.repliedSent, kind: 'ok' });
+  assert.deepEqual(say('sent', since), { text: t.repliedSent, kind: 'ok' });
+  assert.deepEqual(say('off', later), { text: t.repliedOff, kind: 'ok' });
+  assert.deepEqual(say('failed', later), { text: t.repliedMissed, kind: 'error' });
+  assert.deepEqual(say('not_attempted', later), { text: t.repliedMissed, kind: 'error' });
+  // 前の知らせの結果が残っているだけ・結果が 1 つも無い（送る相手がいない・知らせを止めた台帳）・読めない日時
+  const plain = { text: t.replied, kind: 'ok' };
+  assert.deepEqual(say('failed', '2026-12-04T05:40:32Z'), plain);
+  assert.deepEqual(say('sent', ''), plain);
+  assert.deepEqual(c.repliedMessage({}, since, t), plain);
+  assert.deepEqual(c.repliedMessage(null, since, t), plain);
+  assert.deepEqual(c.repliedMessage({ notify: { state: 'sent', at: later } }, '', t), plain);
+  // 結果が出ないこともあるので、出ると約束しない。どの文も、送れたことを先に言う
+  assert.ok(!t.replied.includes('届きます'));
+  for (const s of [t.replied, t.repliedSent, t.repliedOff, t.repliedMissed, t.repliedSaved]) assert.ok(s.startsWith('送りました。'), s);
+});
+
+test('送れなかった画像のうち、送り直して届く見込みのあるものだけを送り直す', () => {
+  const on = { attachments: { max_files: 5, max_file_bytes: 10 * MB } };
+  const off = { attachments: { max_files: 0, max_file_bytes: 0 } };
+  const res = (status, code) => ({ ok: false, status: status, code: code });
+  for (const r of [res(413, 'file_too_large'), res(415, 'unsupported_file_type'), res(409, 'too_many_files'), res(413, '')]) {
+    assert.equal(c.imageResendable(r, on), false, r.status + ' ' + r.code);
+  }
+  // attachments_not_configured は、置き場へ一時的に書けなかったときにも返る。設定が無いかは語彙の枚数で分かる
+  const store = res(503, 'attachments_not_configured');
+  assert.equal(c.imageResendable(store, on), true);
+  assert.equal(c.imageResendable(store, {}), true); // 欄の無い前の版の台帳
+  assert.equal(c.imageResendable(store, off), false);
+  assert.equal(c.imageFailText(store, on, t), t.imageStoreFailed);
+  assert.equal(c.imageFailText(store, off, t), t.errors.attachments_not_configured);
+  for (const r of [res(0, 'network'), res(0, 'timeout'), res(503, 'ledger_unavailable'), res(507, 'attachment_store_full')]) {
+    assert.equal(c.imageResendable(r, on), true, r.code);
+  }
+  assert.equal(c.imageFailText(res(0, 'timeout'), on, t), t.imageUnknown);
+  assert.equal(c.imageFailText(res(409, 'too_many_files'), on, t), t.errors.too_many_files);
+  assert.equal(c.imageFailText(res(415, 'unsupported_file_type'), on, t), t.errors.unsupported_file_type);
+});
+
+test('landedImages は、届いていた画像を大きさで見分け、1 件につき 1 枚だけあてる', () => {
+  const item = (size) => ({ file: file('image/png', size) });
+  const [a, b, d] = [item(10), item(10), item(20)];
+  const list = [
+    { id: '1', size_bytes: 10 }, // 送れたと分かっている分
+    { id: '2', size_bytes: 10, filename: 'renamed.png' },
+    { id: '3', size_bytes: 20, deleted_at: '2026-12-04T05:40:33Z' },
+  ];
+  assert.deepEqual(c.landedImages([a, b, d], list, ['1']), [{ item: a, id: '2' }]);
+  assert.deepEqual(c.landedImages([a, b, d], list, ['1', '2']), []);
+  assert.deepEqual(c.landedImages([a, b], [{ id: 2, size_bytes: 10 }, { id: 4, size_bytes: 10 }], []).map((x) => x.id), ['2', '4']);
+  assert.deepEqual(c.landedImages([a], null, null), []);
+});
+
+test('lastReplyAt は本人の最後の返事の日時', () => {
+  const replies = [{ author_ref: 'u-1', replied_at: 'A' }, { author_ref: 'u-2', replied_at: 'B' }, { author_ref: 'u-1', replied_at: 'C' }, { author_ref: 'u-3', replied_at: 'D' }, null];
+  assert.equal(c.lastReplyAt({ replies: replies }, 'u-1'), 'C');
+  assert.equal(c.lastReplyAt({ replies: replies }, 'u-9'), '');
+  assert.equal(c.lastReplyAt({ replies: replies }, ''), '');
+  assert.equal(c.lastReplyAt(null, 'u-1'), '');
 });

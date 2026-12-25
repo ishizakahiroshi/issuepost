@@ -59,10 +59,53 @@ Splitting it further does not help. **One case is one thing, so it should live i
 Apps authenticate with a bearer token, optionally restricted by source address. One endpoint,
 same payload shape for every app and every kind of report.
 
+## Running it from source
+
+You need Go 1.26 and MariaDB 10.6 or later.
+
+1. **Create a database and apply the schema**, every file in [sql/](sql/) in numeric order. When you
+   upgrade, apply the new files before you start the new binary. A file you missed is named in the
+   log at startup.
+
+   ```sh
+   for f in sql/*.sql; do mariadb -u issuepost -p issuepost < "$f"; done
+   ```
+
+2. **Copy [config.example.toml](config.example.toml) to `config.toml` and replace the sample values**:
+   the database password, every `keys` entry and `key_base64`. Generate each one with
+   `openssl rand -base64 32`; the server refuses to start with a published sample key. For a first
+   try, also set `enabled = false` under `[notify]`, because the sample destinations do not exist.
+   An unknown key in the file stops the startup, too.
+
+3. **Start it and check it.**
+
+   ```sh
+   go build ./cmd/issuepost
+   ./issuepost -config config.toml
+   curl http://127.0.0.1:8090/v1/health     # {"ok":true}
+   ```
+
+4. **Post a case** with the key you set for `app_one`. The response carries the case number.
+
+   ```sh
+   curl http://127.0.0.1:8090/v1/cases \
+     -H "Authorization: Bearer $APP_ONE_KEY" -H "Content-Type: application/json" \
+     -d '{"origin":"human","kind":"bug","title":"Cannot save","body":"The page jumps to the top.","reporter_ref":"u-1001"}'
+   ```
+
+To put the report window and the case list inside your app, add the relay described in
+**[docs/relay.md](docs/relay.md)** (Japanese; Go package and PHP sample). If you accept attachments,
+schedule `issuepost cleanup` once a day, even if you set no expiry: it retries files that someone
+removed while the file store was unreachable. It also deletes attachments past
+`attachment_days_after_close`. Nothing expires until you schedule it, and
+`issuepost cleanup -dry-run` shows what would go.
+
 ## Current implementation and references
 
-- **Implemented in source**: report ingestion server (`cmd/issuepost`, `-config <path>`) and
-  operator case CLI (`issuepost case show` / `issuepost case set`), targeting Go 1.26.
+- **Implemented in source**: report ingestion server (`cmd/issuepost`, `-config <path>`),
+  the embeddable report window and case list, the relay package (`relay/`), notifications,
+  attachment cleanup (`issuepost cleanup`) and the operator case CLI (`issuepost case show` /
+  `issuepost case set`), targeting Go 1.26.
 - **Design and schema**: see **[docs/design.md](docs/design.md)** and **[sql/](sql/)**.
 - **Minimal local check (no DB required)**: `go build ./cmd/issuepost` then run the binary
   with `-h` (or run `go test ./...`). Starting the server requires a TOML configuration and

@@ -49,10 +49,51 @@
 アプリは合言葉（ベアラトークン）で認証する。必要なら送信元アドレスでも絞る。
 **受け口は 1 本で、どのアプリからでも、どの種類の報告でも、送る形は同じ。**
 
+## ソースから動かす
+
+Go 1.26 と MariaDB 10.6 以上が要る。
+
+1. **データベースを作り、表を入れる。**[sql/](sql/) のファイルを、番号の順に全部流す。
+   新しい版へ上げるときは、増えたファイルを流してから新しいプログラムを起動する。
+   流し忘れたファイルの名前は、起動時のログに出る。
+
+   ```sh
+   for f in sql/*.sql; do mariadb -u issuepost -p issuepost < "$f"; done
+   ```
+
+2. **[config.example.toml](config.example.toml) を `config.toml` に写し、見本の値を書き換える。**
+   データベースのパスワードと、すべての `keys`、`key_base64`。鍵は 1 つずつ
+   `openssl rand -base64 32` で作る。**公開されている見本の鍵のままでは起動しない。**
+   はじめて試すときは、`[notify]` の `enabled` も `false` にする（見本の宛先は実在しないため）。
+   知らないキーがあっても起動しない。
+
+3. **起動して確かめる。**
+
+   ```sh
+   go build ./cmd/issuepost
+   ./issuepost -config config.toml
+   curl http://127.0.0.1:8090/v1/health     # {"ok":true}
+   ```
+
+4. **案件を 1 件送る。**`app_one` に書いた鍵を使う。応答に案件の番号が入る。
+
+   ```sh
+   curl http://127.0.0.1:8090/v1/cases \
+     -H "Authorization: Bearer $APP_ONE_KEY" -H "Content-Type: application/json" \
+     -d '{"origin":"human","kind":"bug","title":"保存できない","body":"押すと先頭に戻る。","reporter_ref":"u-1001"}'
+   ```
+
+アプリの画面に報告の窓と一覧を付けるには、**[docs/relay.md](docs/relay.md)** の「中継の口」を
+アプリ側に置く（Go のパッケージと PHP の見本がある）。添付を受け付けるなら、
+期限を決めていなくても `issuepost cleanup` を 1 日 1 回の定期実行に登録する。人が消したときに置き場へ
+届かなかった分を消し直すため。`attachment_days_after_close` を書いたアプリでは、期限の来た添付も消す。
+**登録するまで、期限では何も消えない。**`issuepost cleanup -dry-run` で、消えるものを先に見られる。
+
 ## 設計・スキーマの参照先と現行の実装
 
-- **実装済みの範囲**: 報告受付サーバー（`cmd/issuepost`、`-config <path>`）と案件操作 CLI
-  （`issuepost case show` / `issuepost case set`）。Go 1.26 基準。
+- **実装済みの範囲**: 報告受付サーバー（`cmd/issuepost`、`-config <path>`）、アプリに載せる
+  報告の窓と一覧、中継の口のパッケージ（`relay/`）、知らせ、添付の片付け（`issuepost cleanup`）、
+  案件操作 CLI（`issuepost case show` / `issuepost case set`）。Go 1.26 基準。
 - **設計・スキーマ**: **[docs/design.md](docs/design.md)** と **[sql/](sql/)** を参照。
 - **最小の確認手順（DB 不要）**: `go build ./cmd/issuepost` のあと `-h` でヘルプ表示
   （または `go test ./...`）。サーバー起動には TOML 設定と MariaDB、案件操作 CLI には

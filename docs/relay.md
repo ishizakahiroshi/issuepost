@@ -16,6 +16,8 @@
 
 1. **先頭の `<base>`（例 `/kaizen`）を外して**、同じパスで台帳へ送る
 2. **決まった口だけを通す**（下の一覧）。それ以外は台帳へ送らずに 404
+   - 案件番号は英数字と `_` `-` `.` だけを通す。番号の頭は台帳の設定の `source` なので、`source` に空白などを入れると、
+     その案件の詳細・返事・添付は開けない（台帳は起動時のログに 1 行出す）
 3. 次のヘッダーを付ける。値はすべて**アプリのサーバーの側**から取る
 
 | ヘッダー | 中身 |
@@ -42,6 +44,8 @@
      `POST /v1/cases/{番号}/attachments` だけ。それ以外は 415
 8. **人ごとの応答に `Cache-Control: no-store` と `Vary: Cookie` を付ける**（部品のファイル 2 つ以外のすべて）。
    台帳が何も付けなくても、アプリの前に CDN や共有キャッシュがあると、ある人の一覧や設定が別の人へ返りうる
+9. **ログインの状態を読んだら、台帳へ送る前にセッションを手放す。**PHP の標準のセッションのように、開いている
+   あいだ同じ人のほかの要求を待たせる仕組みでは、握ったままだと、台帳の応答を待つあいだアプリの画面も止まる
 
 ### 人の識別子は、同じ顧客のアプリのあいだで同じにする
 
@@ -162,6 +166,41 @@ mux.Handle("/kaizen/", h)
 `data-issuepost-base` は、**部品を読み込む `script` 要素そのものに**付ける（ページのほかの要素からは読まない）。
 受けるのは `/` 1 つで始まる同じサイトのパスだけで、`//host`・`https://...`・`../` は受けない。
 
+部品の窓に書きかけがあるあいだは、ページを離れる前にブラウザの確かめが出る。時間切れのログアウトのような、
+アプリが自分でする画面の移動でも出る。窓を閉じたあとと、書いたものが無いときは出ない。
+
+### 知らせの「開く」から案件を開く
+
+知らせに載る開く先は、台帳の設定（`[[notify.case_urls]]` と、部屋あての `open_template`）に、アプリごとに書く。
+書くのは**部品を読み込んでいるアプリの画面**で、中継の口の場所（`/kaizen`）ではない。例:
+
+```toml
+[[notify.case_urls]]
+source = "app_one"
+template = "https://app-one.example.com/home#{number}"
+```
+
+部品は URL の `#` を自分では読まない（`#` はアプリの物なので）。受けた画面で番号を取り出し、`openList` に渡す。
+
+```html
+<script>
+(function () {
+  function openFromHash() {
+    var m = /^#(app_one-[0-9]+)$/.exec(location.hash); // このアプリの番号の形だけを受ける
+    if (!m || !window.Issuepost) return;
+    // 消しておく。残すと、読み直すたびに開き、同じ知らせをもう一度押しても何も起きない
+    history.replaceState(history.state, '', location.pathname + location.search);
+    window.Issuepost.openList({ number: m[1] });
+  }
+  document.addEventListener('DOMContentLoaded', openFromHash); // 部品は defer なので、このときには読み込まれている
+  window.addEventListener('hashchange', openFromHash);
+})();
+</script>
+```
+
+ログインの画面を通るアプリでは、ログインのあとも `#` の番号が残るようにする（多くは落ちる）。番号が形に合わないか
+渡らなければ、一覧だけが開く。その人が見られない案件は「見つかりませんでした」になる。
+
 ## PHP で置く（見本）
 
 `/kaizen/` の下の要求をこのファイルへ回す（前段の書き換え規則で）。値はすべて合成。
@@ -171,7 +210,8 @@ mux.Handle("/kaizen/", h)
 ```php
 <?php
 // 中継の口の見本。合言葉は環境から取り、ブラウザへは出さない。
-session_start();
+// 読んだらすぐ閉じる。開いたままだと、台帳の応答を待つあいだ、同じ人のアプリの画面も待たされる。
+session_start(); $user = $_SESSION['user'] ?? null; session_write_close();  // アプリのログインの状態
 const LEDGER = 'https://ledger.example.com';
 const BASE = '/kaizen';
 const APP_ORIGIN = 'https://app-one.example.com';         // アプリ自身の起点
@@ -202,7 +242,6 @@ if ($method !== 'GET' && $method !== 'HEAD') {            // よそのサイト�
   if ($type !== 'application/json' && !($type === 'multipart/form-data' && $attach)) fail(415, 'unsupported_media_type');
 }
 $public = preg_match('#^/v1/component\.(js|css)$#', $rest) === 1;
-$user = $_SESSION['user'] ?? null;                        // アプリのログインの状態
 if (!$public && (!$user || trim((string)($user['id'] ?? '')) === '')) fail(401, 'not_signed_in');  // 空の識別子も
 $body = file_get_contents('php://input', false, null, 0, MAX_BODY + 1);
 if (strlen($body) > MAX_BODY) fail(413, 'request_too_large');

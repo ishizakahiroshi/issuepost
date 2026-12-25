@@ -99,6 +99,19 @@ func TestRemoveMissingIsNotFound(t *testing.T) {
 	}
 }
 
+// その 1 件だけの断りと、どの実体でも同じになる失敗を分ける。
+func TestRemoveRefused(t *testing.T) {
+	status := 0
+	d, _ := newTestDAV(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+	for code, refused := range map[int]bool{403: true, 409: true, 423: true, 401: false, 407: false, 408: false, 429: false, 500: false, 503: false, 307: false} {
+		status = code
+		err := d.Remove(context.Background(), "a.bin")
+		if err == nil || errors.Is(err, ErrRefused) != refused || errors.Is(err, ErrNotFound) {
+			t.Errorf("%d: 分け方が違う: %v", code, err)
+		}
+	}
+}
+
 // **転送は追わない。**追った先は、問い合わせた相手とは限らない。
 func TestPutDoesNotFollowRedirect(t *testing.T) {
 	hops := 0

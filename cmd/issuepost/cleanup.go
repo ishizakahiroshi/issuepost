@@ -37,11 +37,11 @@ func runCleanup(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	rules := cfg.AttachmentRules()
-	if len(rules) == 0 {
-		fmt.Fprintln(stdout, "期限を決めたアプリが無いので、何もしない")
-		return 0
-	}
 	if !cfg.Attachments.Configured() {
+		if len(rules) == 0 {
+			fmt.Fprintln(stdout, "期限を決めたアプリも、添付の置き場も無いので、何もしない")
+			return 0
+		}
 		fmt.Fprintln(stderr, "中止する: 期限はあるが、添付の置き場が設定に無い")
 		return 1
 	}
@@ -59,14 +59,22 @@ func runCleanup(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
+	// 期限を決めたアプリが無くても、人が消した添付の消し直しだけは動かす。
 	r, err := cleanup.Run(ctx, st, files, rules, time.Now(), *dryRun)
-	fmt.Fprintf(stdout, "dry_run=%t targeted=%d targeted_bytes=%d deleted=%d failed=%d bytes_freed=%d more=%t\n",
-		*dryRun, r.Targeted, r.TargetedBytes, r.Deleted, r.Failed, r.BytesFreed, r.More)
+	return reportCleanup(r, err, *dryRun, stdout, stderr)
+}
+
+// reportCleanup は結果を 1 行で出し、終了コードを返す。
+func reportCleanup(r cleanup.Result, err error, dryRun bool, stdout, stderr io.Writer) int {
+	fmt.Fprintf(stdout, "dry_run=%t targeted=%d targeted_bytes=%d deleted=%d failed=%d bytes_freed=%d more=%t"+
+		" leftover_checked=%d leftover_removed=%d leftover_failed=%d\n",
+		dryRun, r.Targeted, r.TargetedBytes, r.Deleted, r.Failed, r.BytesFreed, r.More,
+		r.LeftoverChecked, r.LeftoverRemoved, r.LeftoverFailed)
 	if err != nil {
 		fmt.Fprintf(stderr, "途中で止まった: %v\n", err)
 		return 1
 	}
-	if r.Failed > 0 {
+	if r.Failed > 0 || r.LeftoverFailed > 0 {
 		return 1
 	}
 	return 0

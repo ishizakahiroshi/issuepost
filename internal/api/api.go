@@ -64,6 +64,9 @@ const (
 	// errNothingToResend は、一度も知らせていない案件の知らせを送り直そうとした。
 	errNothingToResend respond.Code = "nothing_to_resend"
 
+	// errCaseChanged は、画面に出ていた値（expected）が、いまの値と違う。何も書いていない。
+	errCaseChanged respond.Code = "case_changed"
+
 	// errOutOfScope は合言葉の範囲の外。受け口はその外を書かないし返さない。
 	errOutOfScope respond.Code = "out_of_scope"
 
@@ -155,6 +158,10 @@ type Server struct {
 
 	// attachGets は、添付を返している数（maxConcurrentAttachmentGets まで）。
 	attachGets chan struct{}
+	// attachGetWait は、その数に空きができるのを待つ時間。
+	attachGetWait time.Duration
+	// seats は、受け取っている途中の添付。
+	seats attachSeats
 }
 
 // New は口を作る。
@@ -167,7 +174,9 @@ func New(cfg *Config, ledger Ledger, files Files, logger *oplog.Logger) *Server 
 	}
 	return &Server{
 		cfg: cfg, ledger: ledger, files: files, logger: logger, now: time.Now,
-		attachGets: make(chan struct{}, maxConcurrentAttachmentGets),
+		attachGets:    make(chan struct{}, maxConcurrentAttachmentGets),
+		attachGetWait: defaultAttachmentGetWait,
+		seats:         attachSeats{files: map[uint64]int{}},
 	}
 }
 
@@ -314,7 +323,7 @@ func (s *Server) handleCases(w http.ResponseWriter, r *http.Request) {
 
 	// 新しい案件は、運営側の部屋へ知らせる（設計文書 §8）。人の報告も、検知した異常も。
 	// 既にあったものを返しただけのときは、新しく入っていないので知らせない。
-	// 検知した異常は同じ指紋なら同じ案件になるので、同じ異常が続いても知らせは 1 通で済む。
+	// 同じ異常は、案件は並べて残し、部屋への知らせだけを最初の 1 回にする（省くのは notify の側）。
 	if !created.Existed {
 		s.dispatch(notify.Event{CaseID: created.ID, Trigger: notify.TriggerNewCase, Actor: newCase.ReporterRef})
 		if s.cfg.Kinds.NeedsApproval(newCase.Kind) {

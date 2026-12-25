@@ -46,6 +46,7 @@ name = "app_one"
 #   2. 呼ぶ側を落ち着いて新しい鍵へ書き換える
 #   3. 古い鍵をここから消して再起動する
 # 値は `openssl rand -base64 32`（44 文字）。32 文字未満は起動時に弾く。
+# **この見本の値のままでは起動しない**（公開されている合言葉で案件を読み書きさせないため）。
 keys = ["replace-me-with-openssl-rand-base64-32--"]
 # このアプリが名乗れる環境名。案件の place.environment はここに無い値を受けない。
 envs = ["production", "staging"]
@@ -80,6 +81,8 @@ allow_ips = ["127.0.0.1"]
 #
 # **案件を入れられるのは source が具体的な 1 つに固定された合言葉だけ。**
 # これが、知らない接頭辞で勝手に採番されない理由そのもの。
+# source は案件番号の頭になる。英数字と「_」「-」「.」以外（空白など）を入れると、
+# 中継の口から案件の詳細・返事・添付を開けない（起動はするが、そのことをログに 1 行出す）。
 # app ごとに 1 つ必要で、書き忘れると起動しない（無い＝全部見える、と読まない）。
 
 [[scopes]]
@@ -129,6 +132,7 @@ tenant = ["*"]
 #   案件が終わりの状態になってから、添付の実体を消すまでの日数。まだ終わっていない案件の添付は消えない。
 #   消すのは `issuepost cleanup`（1 日 1 回などの定期実行に登録する。登録しなければ何も消えない）。
 #   `issuepost cleanup -dry-run` で、消える件数と大きさを先に見られる。
+#   添付を受け付けるなら、期限を書かなくても登録する。人が消したときに置き場へ届かなかった分を消し直すため。
 #
 # categories・intake_kind・attachment_days_after_close は、source が 1 つの範囲にだけ書ける。
 
@@ -228,7 +232,8 @@ url = "https://relay.example.com/v1/send"
 key = "replace-me-with-the-relay-key"
 env = "本番"
 
-# 新しい人の報告を知らせる運営側の部屋。書かなければ送らない。
+# 新しい案件（人の報告と、検知した異常）を知らせる運営側の部屋。書かなければ送らない。
+# 同じ異常が続くときは、最初の 1 回だけ送る（終わっていない案件があるあいだ）。
 # 止めるときは enabled = false（url は残しておけるので、戻すときに宛先を探し直さなくてよい）。
 # enabled を書かなければ送る。止めても url の検査はする。
 [notify.operator_room]
@@ -240,13 +245,15 @@ enabled = true
 [[notify.operator_room.sources]]
 source = "app_one"
 name = "App One"
-open_template = "https://app-one.example.com/kaizen#{number}"
+open_template = "https://app-one.example.com/home#{number}"
 
 # 知らせに載せる「開く先」。アプリ（source）ごとに 1 つ。{number} が案件番号になる。
 # 書かなければ、そのアプリの知らせには開く先を載せない。
+# 中継の口の場所（/kaizen）ではなく、部品を載せた画面を書く（上の open_template も同じ）。
+# 開いた画面で案件の詳細を出す書き方は、docs/relay.md「知らせの『開く』から案件を開く」。
 [[notify.case_urls]]
 source = "app_one"
-template = "https://app-one.example.com/kaizen#{number}"
+template = "https://app-one.example.com/home#{number}"
 
 
 # --- 添付の置き場 -------------------------------------------------------------
@@ -265,7 +272,9 @@ template = "https://app-one.example.com/kaizen#{number}"
 # password = "replace-me"
 # # 1 回の置き・消しの待ち時間（秒）。0 なら 30 秒。
 # timeout_seconds = 30
-# # 1 件の上限。超えたものは切らずに拒否する。
+# # 1 件の上限。超えたものは切らずに拒否する。部品の窓にもこの大きさで案内が出る。
+# # Go の中継の口は、既定で 11 MiB（画像 1 枚 10 MB と余白）までしか通さない。それより大きくするなら、
+# # 中継の口の MaxBodyBytes も上げる（docs/relay.md）。
 # max_file_bytes = 26214400
 # # 置き場ぜんたいの上限。**当たったら受け付けない**（古いものから押し出さない）。
 # total_limit_bytes = 53687091200
