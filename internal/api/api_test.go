@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -1305,6 +1306,73 @@ func TestRemoveAttachmentStoreFails(t *testing.T) {
 			}
 			if h.ledger.lastMark != [2]string{"11", store.DeletedByUser} {
 				t.Errorf("印が違う: %+v", h.ledger.lastMark)
+			}
+		})
+	}
+}
+
+// slowFiles は、消し終わるまで（または待ち時間が切れるまで）に wait かかる置き場。
+type slowFiles struct {
+	*fakeFiles
+	wait time.Duration
+	err  error
+}
+
+func (f slowFiles) Remove(ctx context.Context, _ string) error {
+	select {
+	case <-time.After(f.wait):
+		return f.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// 置き場の答えが遅くても、消せたか消せなかったかが相手に届く。
+// 待つ間に応答の期限（http.Server の WriteTimeout）が過ぎると、接続が切れるだけで、
+// 消えたのかどうかが分からない。
+func TestRemoveAttachmentAnswersAfterSlowStore(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err    error
+		status int
+		mark   [2]string
+	}{
+		"応えないまま待ち時間が切れた": {errors.New("synthetic"), http.StatusServiceUnavailable, [2]string{}},
+		"遅れて消えた":         {nil, http.StatusOK, [2]string{"11", store.DeletedByUser}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newAttachHarness(t)
+			h.ledger.attachFound = true
+			h.ledger.attachment = store.Attachment{ID: 11, Ref: "stuck"}
+			h.srv.files = slowFiles{h.files, 600 * time.Millisecond, tc.err}
+
+			ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r.RemoteAddr = "192.0.2.1:1234" // 設定の許可 IP に合わせる
+				h.handler.ServeHTTP(w, r)
+			}))
+			ts.Config.ReadTimeout = 200 * time.Millisecond
+			ts.Config.WriteTimeout = 200 * time.Millisecond
+			ts.Start()
+			defer ts.Close()
+
+			r, err := http.NewRequest(http.MethodDelete, ts.URL+"/v1/cases/app_one-41/attachments/11", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Header.Set("Authorization", "Bearer "+keyAppOne)
+			res, err := ts.Client().Do(r)
+			if err != nil {
+				t.Fatalf("答えが届かない: %v", err)
+			}
+			defer func() { _ = res.Body.Close() }()
+			body, err := io.ReadAll(res.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.StatusCode != tc.status || h.ledger.lastMark != tc.mark {
+				t.Errorf("答えか印が違う: %d %s 印 %+v", res.StatusCode, body, h.ledger.lastMark)
+			}
+			if tc.err != nil && !strings.Contains(string(body), string(errAttachmentNotRemoved)) {
+				t.Errorf("エラーの語が違う: %s", body)
 			}
 		})
 	}
