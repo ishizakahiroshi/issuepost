@@ -85,6 +85,7 @@
       sameFailed: '「同じです」を記録できませんでした。',
 
       draftRestored: '前に書きかけた内容を戻しました。「やめる」を押すと消えます。',
+      draftMore: '前に書いた分がほかにもあります。いまの分を送るか「やめる」で閉じると、次に開いたときに戻します。',
       // 書きかけは、書いた人にだけ戻す。確かめ終わるまでは欄を止めておく
       draftChecking: '前に書きかけた内容を確かめています…',
       draftCheckFailed: '前に書きかけた内容があります。だれが見ているかを確かめられなかったので、まだ戻していません。',
@@ -617,9 +618,17 @@
     return 'screen:' + (typeof screenId === 'string' ? screenId : '');
   }
 
-  /** 書きかけを足す。同じ人の前の分は置きかえる。だれのか分からない分（owner が空）は、置きかえずに並べる。 */
+  /**
+   * 書きかけを足す。同じ人の前の分があっても置きかえずに並べる。戻した分は窓を開いたときに取り出してあるので、
+   * まだ並んでいるのは、見ている人を読めないあいだに「残したまま新しく書く」で残した分だけ。
+   */
   function putDraft(list, draft) {
-    return (list || []).filter(function (x) { return draft.owner === '' || x.owner !== draft.owner; }).concat([draft]);
+    return (list || []).concat([draft]);
+  }
+
+  /** だれのか分からないまま足した書きかけの持ち主を決める。もう取り出した分と、人が分からないままの分には触らない。 */
+  function settleDraft(list, draft, owner) {
+    if (owner && (list || []).indexOf(draft) >= 0) draft.owner = owner;
   }
 
   /** 見ている人に戻してよい書きかけ（own）と、だれのか分からない書きかけ（doubtful）。別の人の分はどちらにも入れない。 */
@@ -1221,6 +1230,7 @@
     viewerKey: viewerKey,
     draftKey: draftKey,
     putDraft: putDraft,
+    settleDraft: settleDraft,
     pickDraft: pickDraft,
     isDraftEmpty: isDraftEmpty,
     draftActionOnClose: draftActionOnClose,
@@ -1506,12 +1516,7 @@
   function keepDraft(key, draft, who) {
     drafts.set(key, putDraft(draftsOn(key), draft));
     if (draft.owner !== '') return;
-    draft.ready = who.then(function (owner) {
-      if (!owner || draftsOn(key).indexOf(draft) < 0) return;
-      takeDraft(key, draft);
-      draft.owner = owner;
-      drafts.set(key, putDraft(draftsOn(key), draft));
-    });
+    draft.ready = who.then(function (owner) { settleDraft(draftsOn(key), draft, owner); });
   }
   // 運営側の、まだ送っていない返事。鍵は人と案件の番号。一覧へ戻っても窓を閉じても残し、送れたら捨てる
   const replyDrafts = new Map();
@@ -1904,7 +1909,9 @@
       refreshControls();
       if (state.files.length > 0) renderThumbs();
       else renderLimits();
-      showMsg(draftMsg, draft ? t.draftRestored : '');
+      // 同じ人の分がまだ残っていれば、そのことも出す（1 度に戻すのは 1 件だけ）
+      const more = draft && pickDraft(draftsOn(key), viewer).own;
+      showMsg(draftMsg, draft ? [t.draftRestored].concat(more ? [t.draftMore] : []) : '');
       if (focusLost(d)) titleInput.focus();
     }
 

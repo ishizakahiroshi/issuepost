@@ -541,17 +541,38 @@ test('書きかけは書いた本人にだけ戻し、別の人の分もだれ�
   list = c.putDraft(list, b);
   assert.deepEqual(c.pickDraft(list, 'A').own, a);
   assert.deepEqual(c.pickDraft(list, 'B').own, b);
-  // 同じ人の分は新しいほうに置きかわる
+  // 同じ人の分は新しいほうから出し、前の分も残す
   const a2 = { owner: 'A', title: 'a2' };
   list = c.putDraft(list, a2);
-  assert.equal(list.length, 2);
+  assert.equal(list.length, 3);
   assert.equal(c.pickDraft(list, 'A').own, a2);
   // だれのか分からない分は、置きかえも、本人の分としても扱わない
   list = c.putDraft(c.putDraft(list, x), { owner: '', title: 'y' });
-  assert.equal(list.length, 4);
+  assert.equal(list.length, 5);
   assert.deepEqual(c.pickDraft([x], 'A'), { own: null, doubtful: x });
   assert.deepEqual(c.pickDraft([x, a], ''), { own: null, doubtful: x });
   assert.deepEqual(c.pickDraft([], 'A'), { own: null, doubtful: null });
+});
+
+test('残したまま新しく書いた分の持ち主があとで分かっても、同じ人の前の分を消さない', () => {
+  const old = { owner: 'A', title: '前の長い文', files: [file('image/png', 5)] };
+  const other = { owner: 'B', title: 'ほかの人の文' };
+  const fresh = { owner: '', title: '新しい文' };
+  const list = c.putDraft(c.putDraft(c.putDraft([], old), other), fresh);
+  // 人が分からないままなら、持ち主を決めない
+  c.settleDraft(list, fresh, '');
+  assert.equal(fresh.owner, '');
+  c.settleDraft(list, fresh, 'A');
+  assert.deepEqual(list, [old, other, fresh]);
+  // 新しい分から戻し、取り出したあとに前の分が画像ごと出る。ほかの人の分には触らない
+  assert.equal(c.pickDraft(list, 'A').own, fresh);
+  assert.equal(c.pickDraft(list.filter((x) => x !== fresh), 'A').own, old);
+  assert.equal(old.files.length, 1);
+  assert.equal(c.pickDraft(list, 'B').own, other);
+  // もう取り出した分の持ち主は決めない
+  const taken = { owner: '', title: '戻した分' };
+  c.settleDraft(list, taken, 'A');
+  assert.equal(taken.owner, '');
 });
 
 test('isDraftEmpty は書いた文・機能・画像のどれも無いときだけ空', () => {
