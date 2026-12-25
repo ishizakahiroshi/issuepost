@@ -146,6 +146,7 @@
       unreadMark: '未読',
       back: '一覧へ戻る',
       detailLoadFailed: '案件を読めませんでした。',
+      detailStale: '案件を読み直せませんでした。出ているのは、前に読んだ内容です。',
       colNumber: '番号',
       colKind: '種別',
       colEnvironment: '環境',
@@ -737,6 +738,15 @@
     return after.status === before.status ? 'keep' : 'moved';
   }
 
+  /**
+   * 案件を読み直せなかったとき、前に読んだ詳細を出したままにしてよいか。before と now は viewerKey。
+   * 前の人が開いた詳細を次の人に見せない。見てよい人でなくなった・案件が無い、と断られたときも残さない。
+   */
+  function detailKeepable(before, now, res) {
+    if (before !== '' && before !== now) return false;
+    return [401, 403, 404].indexOf(res && res.status) < 0;
+  }
+
   /** 台帳が画像を受け付ける設定か。受け付けない台帳は、語彙の枚数を 0 で返す（前の版の台帳には欄が無い）。 */
   function takesImages(vocab) {
     return !(vocab && vocab.attachments && vocab.attachments.max_files === 0);
@@ -1217,6 +1227,7 @@
     outcomeUnknown: outcomeUnknown,
     replyLanded: replyLanded,
     unsentStatus: unsentStatus,
+    detailKeepable: detailKeepable,
     takesImages: takesImages,
     imageResendable: imageResendable,
     imageFailText: imageFailText,
@@ -2800,7 +2811,7 @@
 
     /**
      * 詳細を読み直して描き直す。描けたらその案件、読めなければ null、ほかへ移っていて描かなかったら false。
-     * keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。
+     * keep なら、読めなかったときも今の表示（書きかけの返事）を消さない。応答を受けて決める関数でもよい。
      * okMessage は文か、読み直した案件を受けて { text, kind } を返す関数（描く前に呼ぶ）。
      */
     async function reloadDetail(number, okMessage, focusKey, keep) {
@@ -2809,7 +2820,7 @@
       const res = await api('GET', casePath(number));
       if (stale()) return false;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
-        if (!keep) renderDetail(null, '');
+        if (!(typeof keep === 'function' ? keep(res) : keep)) renderDetail(null, '');
         return null;
       }
       // 一覧の行も新しい値にする
@@ -2818,6 +2829,30 @@
       if (stale()) return false;
       renderDetail(res.data, typeof okMessage === 'function' ? okMessage(res.data) : okMessage, focusKey);
       return res.data;
+    }
+
+    /**
+     * 開いている詳細を、読み直した語彙と見ている人で描き直す。before は、いま出ている詳細を読んだときに見ていた人。
+     * 読めなくても、出ている内容は消さずに、もう一度読むボタンを出す。
+     */
+    async function refreshDetail(before) {
+      const number = view.openNumber;
+      let failed = null; // 前の表示を残したときの、読めなかった応答
+      lockControls(d, true);
+      try {
+        await reloadDetail(number, '', '', function (res) {
+          const shown = !!detailView.querySelector('.issuepost-detail-title');
+          if (shown && detailKeepable(before, viewerKey(view.me), res)) failed = res;
+          return !!failed;
+        });
+      } finally {
+        lockControls(d, false);
+      }
+      if (!failed || !detailOpen(number)) return;
+      showMsg(detailMsg, [t.detailStale, failed.ok ? t.errors.bad_response : errorMessage(failed, t)], 'error');
+      const again = button(t.retry, { small: true, onclick: function () { guard(refreshDetail(before)); } });
+      detailMsg.appendChild(again);
+      if (focusLost(d)) again.focus();
     }
 
     /** 保存できたあとの読み直し。読めなくても、保存できたこと（saved）は必ず言う。言わないと送り直される。 */
@@ -3211,7 +3246,8 @@
       while (current === d && d.busy) await delay(200);
       if (current !== d) return;
       // 見ている人が前と違う（読めていなかった人が分かったときも）。前の人の一覧に、新しい人の操作を出さない
-      const other = viewerKey(all[1]) !== viewerKey(view.me);
+      const before = viewerKey(view.me);
+      const other = viewerKey(all[1]) !== before;
       view.vocab = all[0];
       view.me = all[1];
       if (other) {
@@ -3246,12 +3282,7 @@
       // 番号を渡されたら、その詳細から開く。語彙と見ている人を読んだあとでないと、操作の欄が出ない。一覧は裏で読む
       if (first && wanted) guard(openDetail(wanted));
       else if (detailOpen(view.openNumber)) {
-        lockControls(d, true);
-        try {
-          await reloadDetail(view.openNumber, '');
-        } finally {
-          lockControls(d, false);
-        }
+        await refreshDetail(before);
       } else if (!first && focusLost(d)) {
         (problem ? contextMsg.querySelector('button') : filterAll).focus();
       }

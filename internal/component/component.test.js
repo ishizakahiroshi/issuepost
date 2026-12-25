@@ -842,6 +842,20 @@ test('unsentStatus は、入っていなかった状態を、ほかの人が変�
   assert.equal(c.unsentStatus(before, null, sent), '');
 });
 
+test('detailKeepable は、同じ人の読み直しが一時的に失敗したときだけ前の詳細を残す', () => {
+  const a = c.viewerKey({ person: 'u-1001', tenant: 'tenant_a' });
+  const b = c.viewerKey({ person: 'u-2002', tenant: 'tenant_a' });
+  for (const res of [{ status: 503 }, { status: 0, code: 'network' }, { status: 0, code: 'timeout' }, { ok: true, status: 200 }]) {
+    assert.equal(c.detailKeepable(a, a, res), true);
+    // 見ている人を読めていなかったあとで分かった
+    assert.equal(c.detailKeepable('', a, res), true);
+    // 前の人の詳細を、次の人に見せない
+    assert.equal(c.detailKeepable(a, b, res), false);
+    assert.equal(c.detailKeepable(a, '', res), false);
+  }
+  for (const status of [401, 403, 404]) assert.equal(c.detailKeepable(a, a, { status: status }), false);
+});
+
 test('repliedMessage は、今回の保存より後の結果だけで文を変える', () => {
   const since = '2026-12-04T05:40:33Z';
   const later = '2026-12-04T05:40:34Z';
