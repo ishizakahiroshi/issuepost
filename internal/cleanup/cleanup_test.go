@@ -3,6 +3,7 @@ package cleanup
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -228,6 +229,18 @@ func TestLeftoversStopWhenUnreachable(t *testing.T) {
 	r, err := Run(context.Background(), l, f, nil, now, false)
 	if err != nil || f.tried != 6 || r.LeftoverFailed != 5 || r.LeftoverRemoved != 0 {
 		t.Errorf("続けて届かないのにやめていない: %+v tried=%d %v", r, f.tried, err)
+	}
+}
+
+// 置き場がその 1 件だけを断ったなら、続いても先へ進む。いつも断られる数件が、古い取り残しをふさがない。
+func TestLeftoversContinuePastRefused(t *testing.T) {
+	no := fmt.Errorf("%w（423）", blobs.ErrRefused)
+	l := newLedger()
+	l.removed = removedRefs("x1", "x2", "x3", "x4", "old")
+	f := &fakeFiles{fail: map[string]error{"x1": no, "x2": no, "x3": no, "x4": no}}
+	r, err := Run(context.Background(), l, f, nil, now, false)
+	if err != nil || f.tried != 5 || r.LeftoverFailed != 4 || r.LeftoverRemoved != 1 {
+		t.Errorf("断られたところで止まっている: %+v tried=%d %v", r, f.tried, err)
 	}
 }
 

@@ -26,6 +26,10 @@ import (
 // 知らないところで消えることがあるので、呼ぶ側はこれを見て理由を分ける（設計文書 §6）。
 var ErrNotFound = errors.New("blobs: 置き場に無い")
 
+// ErrRefused は、置き場が応えたうえで、その 1 件を消すことを断った（ロック中の 423 など）。
+// 置き場が止まっているのとは違い、ほかの実体は消せるかもしれない。
+var ErrRefused = errors.New("blobs: 置き場が断った")
+
 // Config は置き場への繋ぎ方。
 type Config struct {
 	// BaseURL は置き場の格納フォルダ。空なら添付の口は動かない。
@@ -123,7 +127,7 @@ func (d *WebDAV) Put(ctx context.Context, name string, data []byte) (string, err
 	}
 }
 
-// Remove は実体を消す。無ければ [ErrNotFound]。
+// Remove は実体を消す。無ければ [ErrNotFound]、その 1 件だけを断られたら [ErrRefused]。
 func (d *WebDAV) Remove(ctx context.Context, ref string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, d.resolve(ref), nil)
 	if err != nil {
@@ -140,7 +144,13 @@ func (d *WebDAV) Remove(ctx context.Context, ref string) error {
 		return nil
 	case http.StatusNotFound, http.StatusGone:
 		return ErrNotFound
+	case http.StatusUnauthorized, http.StatusProxyAuthRequired, http.StatusRequestTimeout, http.StatusTooManyRequests:
+		// 鍵が違う・混んでいる。どの実体でも同じ答えになるので、1 件の断りとは分ける。
+		return fmt.Errorf("blobs: 消せなかった（%d）", res.StatusCode)
 	default:
+		if res.StatusCode >= 400 && res.StatusCode < 500 {
+			return fmt.Errorf("%w（%d）", ErrRefused, res.StatusCode)
+		}
 		return fmt.Errorf("blobs: 消せなかった（%d）", res.StatusCode)
 	}
 }

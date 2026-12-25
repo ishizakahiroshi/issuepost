@@ -21,7 +21,7 @@ const MaxPerRun = 2000
 
 const pageSize = 100
 
-// maxLeftoverFailures は、消し直しをその回はやめるまでの、続けて失敗した数。置き場が止まっていると
+// maxLeftoverFailures は、消し直しをその回はやめるまでの、続けて届かなかった数。置き場が止まっていると
 // 1 件ごとに待ち時間いっぱいまで待つので、残りは次の実行へ回す。
 const maxLeftoverFailures = 3
 
@@ -108,6 +108,10 @@ func removeLeftovers(ctx context.Context, l Ledger, f Files, dryRun bool, r *Res
 			r.LeftoverRemoved++
 			streak = 0
 		case errors.Is(err, blobs.ErrNotFound):
+			streak = 0
+		case errors.Is(err, blobs.ErrRefused):
+			// 置き場は動いている。ここでやめると、いつも断られる数件より古いものに毎回届かない。
+			r.LeftoverFailed++
 			streak = 0
 		default:
 			r.LeftoverFailed++
