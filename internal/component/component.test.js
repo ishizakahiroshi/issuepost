@@ -573,6 +573,15 @@ test('draftActionOnClose は受け付けられたときと「やめる」だけ�
   assert.equal(c.draftActionOnClose('', false), 'keep');
 });
 
+test('前の書きかけを確かめているあいだは、どう閉じても触らず、画像も受けない', () => {
+  for (const reason of ['cancel', 'escape', '', undefined]) assert.equal(c.draftActionOnClose(reason, false, true), 'leave');
+  assert.equal(c.draftActionOnClose('cancel', false, false), 'discard');
+  assert.equal(c.imagesLocked({ busy: false, sent: false, checking: false }), false);
+  assert.equal(c.imagesLocked({ busy: false, sent: false, checking: true }), true);
+  assert.equal(c.imagesLocked({ busy: true, sent: false, checking: false }), true);
+  assert.equal(c.imagesLocked({ busy: false, sent: true, checking: false }), true);
+});
+
 test('restorableChoice は今の選択肢にある値だけを戻す', () => {
   assert.equal(c.restorableChoice('request', ['bug', 'request']), 'request');
   assert.equal(c.restorableChoice('gone', ['bug', 'request']), '');

@@ -88,7 +88,7 @@
       // 書きかけは、書いた人にだけ戻す。確かめ終わるまでは欄を止めておく
       draftChecking: '前に書きかけた内容を確かめています…',
       draftCheckFailed: '前に書きかけた内容があります。だれが見ているかを確かめられなかったので、まだ戻していません。',
-      draftCheckKept: '「×」で閉じると残ります。「やめる」を押すと消えます。',
+      draftCheckKept: 'この窓を閉じても、「やめる」を押しても残ります。',
       draftDoubtful: '前に書きかけた内容があります。だれが書いたか確かめられませんでした。',
       draftMine: '自分が書いたので戻す',
       draftDrop: '捨てる',
@@ -609,7 +609,7 @@
   // ---- 書きかけ（下書き） ----
   // 窓を閉じても書いた文と画像を失わないよう、画面と書いた人ごとに、ページの記憶の中だけで持つ。
   // **戻すのは書いた本人にだけ。**ページを読み直さずに人が替わるアプリでも、前の人の文と画像を次の人に出さない。
-  // 消すのは、案件が受け付けられたときと、本人が「やめる」を押したときだけ。人が違っても消さず、本人が戻れば出す。
+  // 消すのは、案件が受け付けられたときと、本人が「やめる」か「捨てる」を押したときだけ。人が違っても消さず、本人が戻れば出す。
   // ブラウザの保存領域には書かない（画像と本文を端末に残さない・送ったことにもしない）。
 
   /** 書きかけを分ける鍵。画面 ID ごと。画面 ID が無い窓どうしは 1 つを分け合う。 */
@@ -642,10 +642,17 @@
   /**
    * 窓を閉じたときに書きかけをどうするか。
    * 受け付けられた（sent）か「やめる」（cancel）なら 'discard'、それ以外（×・Escape・別の窓を開いた）は 'keep'。
+   * 前の書きかけを確かめ終わる前（checking）は、どう閉じても 'leave'。だれの分か分からないまま捨てず、空の欄で上書きもしない。
    */
-  function draftActionOnClose(reason, sent) {
+  function draftActionOnClose(reason, sent, checking) {
+    if (checking) return 'leave';
     if (sent) return 'discard';
     return reason === 'cancel' ? 'discard' : 'keep';
+  }
+
+  /** いま画像を受けないか。前の書きかけを確かめているあいだに受けると、戻す画像と入れ替わって消える。 */
+  function imagesLocked(s) {
+    return !!(s.busy || s.sent || s.checking);
   }
 
   /** 戻す値が、今の選択肢にまだあるか。無ければ空（選ばない）にする。 */
@@ -1217,6 +1224,7 @@
     pickDraft: pickDraft,
     isDraftEmpty: isDraftEmpty,
     draftActionOnClose: draftActionOnClose,
+    imagesLocked: imagesLocked,
     restorableChoice: restorableChoice,
     choiceGone: choiceGone,
     hasReplyDraft: hasReplyDraft,
@@ -1763,10 +1771,8 @@
     const key = draftKey(o.screenId);
     let saved = null; // この窓に戻した書きかけ
     let checking = draftsOn(key).length > 0;
-    let checkFailed = false;
     let vocabNow = null;
-    /** いま画像を受けないか。確かめているあいだに受けると、戻す画像と入れ替わって消える。 */
-    function imagesClosed() { return d.busy || state.sent || checking; }
+    function imagesClosed() { return imagesLocked({ busy: d.busy, sent: state.sent, checking: checking }); }
 
     // 同じ画面の、まだ終わっていない案件
     const sameHeadingId = uid('same');
@@ -1904,7 +1910,6 @@
 
     /** 書きかけがある窓の始め方。見ている人を読み、本人の分なら戻す。だれのか分からない分は、中身を見せずに聞く。 */
     async function checkDrafts() {
-      checkFailed = false;
       showMsg(draftMsg, t.draftChecking);
       if (focusLost(d)) d.dialog.focus();
       try {
@@ -1913,7 +1918,6 @@
         await Promise.all(draftsOn(key).map(function (x) { return x.ready; }));
       } catch (err) {
         if (current !== d) return;
-        checkFailed = true;
         showMsg(draftMsg, [t.draftCheckFailed, errorMessage(err, t), t.draftCheckKept], 'error');
         draftMsg.appendChild(button(t.retry, {
           small: true,
@@ -1922,6 +1926,8 @@
             guard(checkDrafts());
           },
         }));
+        // 見ている人を読めないあいだも、書いて送れるようにする。前の分は残る
+        draftMsg.appendChild(button(t.draftNew, { small: true, onclick: function () { startWriting(null); } }));
         return;
       }
       if (current === d) chooseDraft();
@@ -1948,13 +1954,8 @@
     }
 
     d.cleanups.push(function () {
-      if (checking) {
-        // 確かめ終わる前に閉じた。前の書きかけはそのまま残す（空の欄で上書きしない）。
-        // 確かめられずに「やめる」を押したときだけ、画面に書いたとおり捨てる
-        if (checkFailed && d.closeReason === 'cancel') drafts.delete(key);
-        return;
-      }
-      if (draftActionOnClose(d.closeReason, state.sent) === 'discard') return; // 戻した分は、もう取り出してある
+      // 捨てるときも何もしない。戻した分は、もう取り出してある
+      if (draftActionOnClose(d.closeReason, state.sent, checking) !== 'keep') return;
       const draft = written();
       if (isDraftEmpty(draft)) return;
       // だれが書いたかをまだ読めていなければ、いま（閉じるとき）もう 1 回読んで決める
