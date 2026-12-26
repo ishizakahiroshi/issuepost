@@ -288,6 +288,8 @@ test('errorMessage は部品の側の失敗・台帳の語・HTTP の状態の�
   assert.equal(c.errorMessage({ code: 'title_too_long', status: 400 }, t), m.title_too_long);
   assert.equal(c.errorMessage({ code: 'endpoint_not_allowed', status: 422 }, t), m.endpoint_not_allowed);
   assert.equal(c.errorMessage({ code: 'file_too_large', status: 413 }, t), m.file_too_large);
+  // 添付を消せなかったときは、消せなかったことと、もう一度試せることを出す（台帳の故障と読ませない）
+  assert.match(c.errorMessage({ code: 'attachment_not_removed', status: 503 }, t), /消せませんでした.*もう一度/);
   // 知らない語は状態の数字で選ぶ
   assert.equal(c.errorMessage({ code: 'something_new', status: 403 }, t), m.status403);
   assert.equal(c.errorMessage({ code: '', status: 400 }, t), m.invalid_request);

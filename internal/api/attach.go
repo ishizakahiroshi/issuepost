@@ -87,6 +87,10 @@ const (
 
 	// errAttachmentBusy は、添付を返している数が上限に当たっている。
 	errAttachmentBusy respond.Code = "attachment_busy"
+
+	// errAttachmentNotRemoved は、置き場から実体を消せなかった（届かない・断られた）。
+	// **消えた扱いにはしていない**ので、あとでもう一度消せる。
+	errAttachmentNotRemoved respond.Code = "attachment_not_removed"
 )
 
 // maxConcurrentAttachmentGets は、添付を同時に返す数の上限。
@@ -533,6 +537,9 @@ func (s *Server) waitAttachGet(ctx context.Context) bool {
 	}
 }
 
+// answerMargin は、置き場を待ったあとに台帳へ書いて答えるまでの時間。
+const answerMargin = 10 * time.Second
+
 // handleRemoveAttachment は実体を消す。**行は残す**（設計文書 §6）。
 func (s *Server) handleRemoveAttachment(w http.ResponseWriter, r *http.Request, number, rawID string) {
 	c := s.authorizeCaller(w, r)
@@ -570,9 +577,12 @@ func (s *Server) handleRemoveAttachment(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	// **失敗しても記録は進める**（設計文書 §6）。理由だけを分ける。
-	// 置き場に無かったのなら missing_at_store。届かなかったのなら、
-	// 人が消したという記録のまま残し、実体は定期の片づけが拾う。
+	// **消せなかったら、消したと答えない**（設計文書 §6）。印も付けないので、あとでもう一度消せる。
+	// 置き場に無かったのなら、消せたのと同じに扱い、理由だけを missing_at_store に分ける。
+	//
+	// 応答の期限を、置き場を待つ時間より後ろへ延ばす。延ばさないと、置き場が応えないときに
+	// サーバーの WriteTimeout が先に切れ、消せなかったことが相手に届かない（接続が切れるだけになる）。
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.cfg.Attachments.Timeout() + answerMargin))
 	reason := store.DeletedByUser
 	switch err := s.files.Remove(r.Context(), a.Ref); {
 	case err == nil:
@@ -585,6 +595,8 @@ func (s *Server) handleRemoveAttachment(w http.ResponseWriter, r *http.Request, 
 			oplog.Str("error", "store_unreachable"),
 			oplog.Str("ref", a.Ref),
 		)
+		respond.Error(w, http.StatusServiceUnavailable, errAttachmentNotRemoved)
+		return
 	}
 
 	if err := s.ledger.MarkAttachmentDeleted(r.Context(), id, reason); err != nil {

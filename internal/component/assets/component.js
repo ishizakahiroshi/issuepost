@@ -308,6 +308,7 @@
         too_many_files: 'この案件に付けられる枚数を超えています。',
         attachment_store_full: '画像の置き場がいっぱいです。',
         attachments_not_configured: 'この台帳は画像を受け付けない設定です。',
+        attachment_not_removed: '添付を消せませんでした。しばらくしてから、もう一度消してください。',
         endpoint_not_allowed: 'この URL は受け取り先に登録できません。',
         status401: 'ログインの状態を確かめられませんでした。この画面は閉じずに、別のタブでログインし直してから、もう一度試してください。',
         status403: 'この操作をする権限がありません。',

@@ -65,7 +65,7 @@ SELECT a.id, a.ref
 
 // RemovedAttachments は、人が消した添付を新しい順に limit 件まで返す。
 //
-// 実体が残っているかは台帳では分からない（消したときに置き場へ届かなくても、記録は進めてある）。
+// 実体が残っているかは台帳では分からない（前の版は、置き場へ届かなくても印を付けていた）。
 // 呼ぶ側がもう一度消しに行って確かめる。
 func (s *Store) RemovedAttachments(ctx context.Context, limit int) ([]RemovedAttachment, error) {
 	rows, err := s.db.QueryContext(ctx, removedAttachmentsSQL, limit)

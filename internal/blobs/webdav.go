@@ -46,6 +46,14 @@ const defaultTimeoutSeconds = 30
 // Configured は置き場が設定されているかを返す。
 func (c Config) Configured() bool { return strings.TrimSpace(c.BaseURL) != "" }
 
+// Timeout は 1 回の置き・消しの待ち時間。
+func (c Config) Timeout() time.Duration {
+	if c.TimeoutSeconds == 0 {
+		return defaultTimeoutSeconds * time.Second
+	}
+	return time.Duration(c.TimeoutSeconds) * time.Second
+}
+
 // Validate は繋ぎ方の設定を検証する。**書いていないことは許す**（添付を使わない構成）。
 // 書いたなら、足りない項目があるまま起動しない。
 func (c Config) Validate() error {
@@ -83,15 +91,11 @@ func New(cfg Config) (*WebDAV, error) {
 	if err != nil {
 		return nil, fmt.Errorf("blobs: base_url を読めない")
 	}
-	timeout := cfg.TimeoutSeconds
-	if timeout == 0 {
-		timeout = defaultTimeoutSeconds
-	}
 	return &WebDAV{
 		base: base,
 		cfg:  cfg,
 		cl: &http.Client{
-			Timeout: time.Duration(timeout) * time.Second,
+			Timeout: cfg.Timeout(),
 			// 転送を追わない。追った先は、問い合わせた相手とは限らない。
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
