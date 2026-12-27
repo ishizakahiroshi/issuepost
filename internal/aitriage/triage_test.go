@@ -8,9 +8,9 @@ import (
 )
 
 func TestMask(t *testing.T) {
-	in := "連絡は taro@example.com か 090-1234-5678 へ。https://example.com/x?y=1 注文 123456789012 token=abcdef1234567890 IP 192.168.0.1"
+	in := "連絡は taro@example.com か 090-1234-5678 へ。https://example.com/x?y=1 注文 123456789012 token=abcdef1234567890 IP 192.0.2.1"
 	out := Mask(in)
-	for _, leak := range []string{"taro@example.com", "090-1234-5678", "example.com", "123456789012", "abcdef1234567890", "192.168.0.1"} {
+	for _, leak := range []string{"taro@example.com", "090-1234-5678", "example.com", "123456789012", "abcdef1234567890", "192.0.2.1"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("漏れている: %q in %q", leak, out)
 		}
