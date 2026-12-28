@@ -1,4 +1,4 @@
-// 部品の純粋な関数のテスト。依存なし: node --test internal/component/component.test.js
+// 部品のテスト。依存なし: node --test internal/component/component.test.js
 'use strict';
 
 const test = require('node:test');
@@ -951,4 +951,212 @@ test('lastReplyAt は本人の最後の返事の日時', () => {
   assert.equal(c.lastReplyAt({ replies: replies }, 'u-9'), '');
   assert.equal(c.lastReplyAt({ replies: replies }, ''), '');
   assert.equal(c.lastReplyAt(null, 'u-1'), '');
+});
+
+// 公開の openList から操作する。表示に必要な要素と応答だけを用意し、通信はしない。
+const sample = { number: 'sample-1', title: '見本', kind: 'request', status: 'new', approval_state: 'pending' };
+const unavailable = { error: 'ledger_unavailable' };
+
+async function openCases(responses, detail = true) {
+  class Element extends EventTarget {
+    constructor(tag) {
+      super();
+      this.tag = tag;
+      this.attrs = {};
+      this.textContent = '';
+    }
+    appendChild(child) { this.children.push(child); }
+    set textContent(value) { this.children = []; this.text = value; }
+    get textContent() { return this.text + this.children.map(x => x.textContent).join(''); }
+    get value() {
+      if (this.tag !== 'select') return this.input || '';
+      // 選択が無ければ、ブラウザと同じく先頭の値になる。
+      const option = this.children.find(x => x.selected) || this.children[0];
+      return option ? option.value : '';
+    }
+    set value(value) {
+      if (this.tag === 'select') this.children.forEach(x => { x.selected = x.value === value; });
+      else this.input = value;
+    }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    focus() {}
+    descendants() { return this.children.flatMap(x => [x, ...x.descendants()]); }
+    querySelectorAll(selector) {
+      const tags = selector.split(', ');
+      return this.descendants().filter(x => tags.includes(x.tag) ||
+        selector === '[data-focus-key="' + x.attrs['data-focus-key'] + '"]' ||
+        (selector.startsWith('.') && (x.className || '').split(' ').includes(selector.slice(1))));
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+  }
+  const body = new Element('body');
+  const document = Object.assign(new EventTarget(), {
+    body, createElement: tag => new Element(tag),
+    createTextNode: text => Object.assign(new Element('#text'), { textContent: text }),
+  });
+  const routes = {
+    'GET /v1/vocab': { ...TRIAGE, statuses: [{ id: 'new', open: true }, { id: 'done', terminal: true }], approval_states: [{ id: 'pending' }] },
+    'GET /v1/people/me': { person: 'p-1', roles: ['operate', 'approve'] },
+    'GET /v1/people/me/unread': { numbers: [sample.number] },
+    'GET /v1/cases': { cases: [sample] },
+    'GET /v1/cases/sample-1': sample,
+    'POST /v1/cases/sample-1/reads': null,
+    ...responses,
+  };
+  const calls = [];
+  const errors = [];
+  async function fetch(url, init) {
+    const key = init.method + ' ' + url.split('?')[0];
+    const input = init.body && JSON.parse(init.body);
+    calls.push({ key, input });
+    if (!Object.hasOwn(routes, key)) errors.push(new Error(key));
+    const route = routes[key];
+    const data = await (typeof route === 'function' ? route(input) : route);
+    if (data === null) return new Response(null, { status: 204 });
+    return Response.json(data, { status: data === unavailable ? 503 : 200 });
+  }
+  const window = new EventTarget();
+  window.console = { error: (_, error) => errors.push(error) };
+  const source = require('node:fs').readFileSync(require.resolve('./assets/component.js'), 'utf8');
+  require('node:vm').runInNewContext(source, { window, document, fetch, setTimeout: queueMicrotask });
+  async function settle() {
+    await new Promise(resolve => setImmediate(resolve));
+    if (errors.length) throw errors[0];
+  }
+  window.Issuepost.openList(detail ? { number: sample.number } : {});
+  await settle();
+  return {
+    body, settle, find: selector => body.querySelector(selector),
+    reads: () => calls.filter(x => x.key.endsWith('/reads')).length,
+    patches: () => calls.filter(x => x.key.startsWith('PATCH ')).map(x => x.input),
+    async click(label) {
+      const b = body.querySelectorAll('button').find(x => x.textContent === label);
+      assert.ok(b && !b.disabled, label);
+      b.dispatchEvent(new Event('click'));
+      await settle();
+    },
+  };
+}
+
+test('設定から外れた状態と承認を保ち、返事の再試行でも状態を送らない', async () => {
+  const w = await openCases({
+    'GET /v1/cases/sample-1': { ...sample, status: 'old', approval_state: 'former' },
+    'PATCH /v1/cases/sample-1': unavailable,
+  });
+  const text = w.find('textarea');
+  text.value = '確認します';
+  text.dispatchEvent(new Event('input'));
+  await w.click(t.answerSend);
+  await w.click(t.answerSend);
+  assert.deepEqual(w.patches(), [{ reply: '確認します' }, { reply: '確認します' }]);
+  assert.equal(w.find('[data-focus-key="status"]').value, 'old');
+  assert.equal(w.find('[data-focus-key="approval"]').value, 'former');
+});
+
+for (const late of [false, true]) {
+  test('保存後に詳細を読み直せなくても一覧に状態を反映する' + (late ? '（一覧が後着）' : ''), async () => {
+    let complete;
+    const page = new Promise(resolve => { complete = resolve; });
+    let saved = false;
+    const w = await openCases({
+      'GET /v1/cases': late ? page : { cases: [sample] },
+      'GET /v1/cases/sample-1': () => saved ? unavailable : sample,
+      'PATCH /v1/cases/sample-1': input => {
+        saved = true;
+        return { ...sample, status: input.status };
+      },
+    });
+    w.find('[data-focus-key="status"]').value = 'done';
+    await w.click(t.answerSend);
+    assert.ok(w.body.textContent.includes(t.reloadFailed));
+    complete({ cases: [sample] });
+    await w.settle();
+    await w.click(t.back);
+    assert.ok(w.find('tbody').textContent.includes(t.openEmpty));
+    assert.ok(w.find('.issuepost-fold-btn'));
+  });
+}
+
+test('一覧の読み込み中は保存結果より古い詳細が届いても、最新の状態を保つ', async () => {
+  let complete;
+  const page = new Promise(resolve => { complete = resolve; });
+  const old = { ...sample, updated_at: '2025-01-01T00:00:00Z' };
+  const w = await openCases({
+    'GET /v1/cases': page,
+    'GET /v1/cases/sample-1': old,
+    'PATCH /v1/cases/sample-1': { ...sample, status: 'done', updated_at: '2025-01-01T00:01:00Z' },
+  });
+  w.find('[data-focus-key="status"]').value = 'done';
+  await w.click(t.answerSend);
+  assert.ok(w.body.textContent.includes(t.reloadFailed));
+  complete({ cases: [old] });
+  await w.settle();
+  await w.click(t.back);
+  assert.ok(w.find('tbody').textContent.includes(t.openEmpty));
+});
+
+test('詳細を開いて分かった状態を一覧にも反映する', async () => {
+  const w = await openCases({ 'GET /v1/cases/sample-1': { ...sample, status: 'done' } }, false);
+  await w.click(sample.title);
+  await w.click(t.back);
+  assert.ok(w.find('tbody').textContent.includes(t.openEmpty));
+});
+
+test('一覧の更新日時のほうが新しければ、古い詳細の状態に戻さない', async () => {
+  const w = await openCases({
+    'GET /v1/cases': { cases: [{ ...sample, status: 'done', updated_at: '2025-01-01T00:01:00Z' }] },
+    'GET /v1/cases/sample-1': { ...sample, updated_at: '2025-01-01T00:00:00Z' },
+  });
+  await w.click(t.back);
+  assert.ok(w.find('tbody').textContent.includes(t.openEmpty));
+});
+
+for (const retry of [sample, unavailable]) {
+  test('戻って同じ番号を開き直したら、表示できた分だけ既読にする' + (retry === sample ? '（成功）' : '（失敗）'), async () => {
+    let complete;
+    const first = new Promise(resolve => { complete = resolve; });
+    const replies = [first, retry];
+    const w = await openCases({ 'GET /v1/cases/sample-1': () => replies.shift() });
+    await w.click(t.back);
+    await w.click(sample.title);
+    complete(sample);
+    await w.settle();
+    assert.equal(w.reads(), retry === sample ? 1 : 0);
+    await w.click(t.back);
+    assert.equal(w.find('tbody').textContent.includes(t.unreadMark), retry !== sample);
+  });
+}
+
+test('語彙と詳細の読み込みに失敗し、やり直して初めて表示できたら既読にする', async () => {
+  let failed = true;
+  const w = await openCases({
+    'GET /v1/vocab': () => failed ? unavailable : TRIAGE,
+    'GET /v1/cases/sample-1': () => failed ? unavailable : sample,
+  });
+  assert.equal(w.reads(), 0);
+  failed = false;
+  await w.click(t.retry);
+  assert.equal(w.find('.issuepost-detail-title').textContent, sample.title);
+  assert.equal(w.reads(), 1);
+});
+
+test('未分類の最後の1件に種別を付けると、絞り込んだ一覧は空になる', async () => {
+  const item = { ...sample, kind: 'unsorted', approval_state: 'not_required' };
+  const w = await openCases({
+    'GET /v1/cases': { cases: [item] },
+    'PATCH /v1/cases/sample-1': input => ({ ...item, kind: input.kind }),
+  }, false);
+  const filter = w.body.querySelectorAll('.issuepost-filter-select').find(x => x.children.some(o => o.value === 'unsorted'));
+  filter.value = 'unsorted';
+  filter.dispatchEvent(new Event('change'));
+  await w.settle();
+  const kind = w.find('.issuepost-kind-select');
+  kind.value = 'bug';
+  kind.dispatchEvent(new Event('change'));
+  await w.click(t.kindDecide);
+  assert.equal(filter.value, 'unsorted');
+  assert.equal(w.find('tbody').textContent, t.listEmpty);
+  assert.equal(w.find('.issuepost-more').children[0].hidden, true);
 });

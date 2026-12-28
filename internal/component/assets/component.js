@@ -2399,6 +2399,7 @@
       picked: {},
       // 詳細の読み込みの世代。後から始めた読み込みがあれば、前の応答は捨てる（古い値に戻さない）
       detailGeneration: 0,
+      readPending: false, // 同じ詳細を読み直しても、最初に表示できたときだけ既読にする
       // 人の名前（アプリの名前の口で引いたもの）。off は口が無いと分かったとき
       people: { names: {}, off: false },
       me: null, vocab: null, unread: new Set(), loaded: false, openNumber: '',
@@ -2493,11 +2494,34 @@
       if (detailOpen(number)) showMsg(detailMsg, lines, kind);
     }
 
+    // 番号から開くと、一覧より先に詳細や保存結果が届くことがある。読み込み中の分にも反映する。
+    let pendingRows = null;
+    function findRow(number) {
+      return view.cases.find(function (c) { return c.number === number; }) ||
+        (pendingRows && pendingRows.get(number));
+    }
+    function updateRow(item) {
+      let row = findRow(item.number);
+      if (!row) {
+        if (!pendingRows) return;
+        row = { number: item.number };
+        pendingRows.set(item.number, row);
+      }
+      if (Date.parse(row.updated_at) > Date.parse(item.updated_at)) return;
+      // 一覧で使う値だけを移す。本文や返事は一覧に残さない。
+      ['kind', 'category', 'status', 'approval_state', 'assignee_ref', 'notify', 'updated_at'].forEach(function (key) {
+        if (hasOwn(item, key)) row[key] = item[key];
+      });
+    }
+
     /** 案件を書き換える。応答が来るまでは「送っている最中」とする（保存のあとの待ちは入れない）。 */
     async function patchCase(number, body) {
       d.sending = true;
       try {
-        return await api('PATCH', casePath(number), { json: buildPatchBody(body) });
+        const res = await api('PATCH', casePath(number), { json: buildPatchBody(body) });
+        // 保存後の読み直しが失敗しても、一覧には保存できた値を残す。
+        if (res.ok && res.data && res.data.number === number) updateRow(res.data);
+        return res;
       } finally {
         d.sending = false;
       }
@@ -2574,6 +2598,9 @@
       renderAssigneeOptions();
       const person = view.me && view.me.person;
       const shown = view.cases.filter(function (c) {
+        // 一覧を読んだ後に種別・区分が変わり、絞り込みから外れた行は出さない。
+        if (view.filters.kind && c.kind !== view.filters.kind) return false;
+        if (view.filters.category && c.category !== view.filters.category) return false;
         return (!view.mine || isMine(c, person)) && passAssignee(c, view.assignee, person);
       });
       drawOutside(shown);
@@ -2712,7 +2739,6 @@
         return;
       }
       delete view.picked[c.number];
-      view.cases = view.cases.map(function (x) { return x.number === c.number ? Object.assign({}, x, res.data) : x; });
       if (listView.hidden) {
         // 応答を待つあいだに詳細が開かれていたら、そこに出ている種別も新しくする
         if (view.openNumber === c.number) await reloadDetail(c.number, '');
@@ -2731,7 +2757,7 @@
       try {
         const res = await api('GET', casePath(number));
         fresh = res.ok && !!res.data && typeof res.data.number === 'string';
-        if (fresh) view.cases = view.cases.map(function (x) { return x.number === number ? Object.assign({}, x, res.data) : x; });
+        if (fresh) updateRow(res.data);
       } finally {
         lockControls(d, false);
       }
@@ -2752,10 +2778,13 @@
 
     async function loadPage(cursor) {
       const generation = view.generation;
+      const updates = new Map();
+      pendingRows = updates;
       moreBtn.disabled = true;
       showMsg(listMsg, t.loading);
       const res = await api('GET', '/v1/cases', { query: listQuery(view.filters, cursor) });
       if (current !== d || generation !== view.generation) return;
+      pendingRows = null;
       moreBtn.disabled = false;
       if (!res.ok || !res.data || !Array.isArray(res.data.cases)) {
         showMsg(listMsg, [t.listLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
@@ -2763,6 +2792,7 @@
         return;
       }
       view.cases = view.cases.concat(res.data.cases.filter(function (c) { return c && typeof c.number === 'string'; }));
+      updates.forEach(updateRow);
       view.cursor = typeof res.data.next_cursor === 'string' ? res.data.next_cursor : '';
       view.loaded = true;
       showMsg(listMsg, '');
@@ -2784,6 +2814,7 @@
 
     async function openDetail(number) {
       view.openNumber = number;
+      view.readPending = true;
       view.askedAssignee = '';
       const generation = view.detailGeneration += 1;
       delete view.picked[number];
@@ -2797,19 +2828,22 @@
       showMsg(detailMsg, t.loading);
       backBtn.focus();
       const res = await api('GET', casePath(number));
-      const stale = function () { return !detailOpen(number); };
+      const stale = function () { return !detailOpen(number) || generation !== view.detailGeneration; };
       if (stale()) return;
       if (!res.ok || !res.data || typeof res.data.number !== 'string') {
         if (res.status === 404) view.gone.add(number); // 押しても開けない番号を、一覧に並べ続けない
-        if (generation === view.detailGeneration) showMsg(detailMsg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
+        showMsg(detailMsg, [t.detailLoadFailed, res.ok ? t.errors.bad_response : errorMessage(res, t)], 'error');
         return;
       }
-      if (generation === view.detailGeneration) await fillDetailNames(res.data);
+      await fillDetailNames(res.data);
       if (stale()) return;
-      if (generation === view.detailGeneration) {
-        renderDetail(res.data, '');
-        if (replyDrafts.has(replyKey(number)) && roleActions(view.me && view.me.roles).answer) showMsg(detailMsg, t.replyRestored);
-      }
+      renderDetail(res.data, '');
+      if (replyDrafts.has(replyKey(number)) && roleActions(view.me && view.me.roles).answer) showMsg(detailMsg, t.replyRestored);
+    }
+
+    function markRead(number) {
+      if (!view.readPending) return;
+      view.readPending = false;
       // 見たことを残す。残せなくても詳細は見せる（未読の数が減らないだけ）。
       guard(api('POST', casePath(number, 'reads')).then(function (r) {
         if (!r.ok) return;
@@ -2828,12 +2862,12 @@
       const stale = function () { return !detailOpen(number) || generation !== view.detailGeneration; };
       const res = await api('GET', casePath(number));
       if (stale()) return false;
-      if (!res.ok || !res.data || typeof res.data.number !== 'string') {
+      const row = findRow(number);
+      if (!res.ok || !res.data || res.data.number !== number ||
+          (row && Date.parse(row.updated_at) > Date.parse(res.data.updated_at))) {
         if (!(typeof keep === 'function' ? keep(res) : keep)) renderDetail(null, '');
         return null;
       }
-      // 一覧の行も新しい値にする
-      view.cases = view.cases.map(function (c) { return c.number === number ? Object.assign({}, c, res.data) : c; });
       await fillDetailNames(res.data);
       if (stale()) return false;
       renderDetail(res.data, typeof okMessage === 'function' ? okMessage(res.data) : okMessage, focusKey);
@@ -2879,6 +2913,7 @@
         backBtn.focus();
         return;
       }
+      updateRow(c);
       const vocab = view.vocab;
       const me = view.me;
       const heading = h('h3', { class: 'issuepost-detail-title', tabindex: '-1', text: c.title });
@@ -2965,6 +3000,7 @@
       if (okMessage) showMsg(detailMsg, okMessage.text || okMessage, okMessage.kind || 'ok');
       const target = focusKey ? detailView.querySelector('[data-focus-key="' + focusKey + '"]') : null;
       (target || heading).focus();
+      markRead(c.number);
     }
 
     /** 承認の欄。運営側には、承認できる人へのお願いが届いたかと、頼み直すボタンを添える。 */
@@ -3163,8 +3199,8 @@
 
       if (can.answer) {
         const statuses = vocab && Array.isArray(vocab.statuses) ? vocab.statuses : [];
-        const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, statuses.map(function (s) {
-          return h('option', { value: s.id, text: labelFor(statuses, s.id), selected: s.id === c.status });
+        const sel = h('select', { id: uid('status'), class: 'issuepost-input', 'data-focus-key': 'status' }, choicesWith(statuses, c.status).map(function (s) {
+          return h('option', { value: s.id, text: s.label, selected: s.id === c.status });
         }));
         const draft = replyDrafts.get(replyKey(c.number)) || '';
         const text = h('textarea', { id: uid('reply'), class: 'issuepost-input issuepost-textarea', rows: '4', value: draft });
@@ -3189,8 +3225,8 @@
       }
 
       if (can.approval && kindNeedsApproval(vocab, c.kind) && Array.isArray(vocab.approval_states) && vocab.approval_states.length > 0) {
-        const sel = h('select', { id: uid('approval'), class: 'issuepost-input', 'data-focus-key': 'approval' }, vocab.approval_states.map(function (s) {
-          return h('option', { value: s.id, text: labelFor(vocab.approval_states, s.id), selected: s.id === c.approval_state });
+        const sel = h('select', { id: uid('approval'), class: 'issuepost-input', 'data-focus-key': 'approval' }, choicesWith(vocab.approval_states, c.approval_state).map(function (s) {
+          return h('option', { value: s.id, text: s.label, selected: s.id === c.approval_state });
         }));
         const note = h('input', { id: uid('note'), class: 'issuepost-input', type: 'text', maxlength: String(NOTE_MAX), autocomplete: 'off', 'data-keep': 'approval-note' });
         const apply = button(t.apply, { small: true, primary: true, disabled: true });
